@@ -19,6 +19,10 @@
     </source>
     <php>
         <env name="APP_ENV" value="testing"/>
+        <!-- Pinned so the suite never depends on the developer's .env: CI copies
+             .env.example (APP_LOCALE=es since 2026-08-01) while the test client sends
+             Accept-Language: en, so locale-sensitive assertions diverged. -->
+        <env name="APP_LOCALE" value="en"/>
         <env name="APP_MAINTENANCE_DRIVER" value="file"/>
         <env name="BCRYPT_ROUNDS" value="4"/>
         <env name="BROADCAST_CONNECTION" value="null"/>
