@@ -5,10 +5,14 @@ use App\Mail\NexoIdLinked;
 use App\Mail\PasswordChanged;
 use App\Models\User;
 use App\Notifications\ResetPasswordQueued;
+use App\Notifications\VerifyEmailQueued;
 use App\Services\NexoSso\NexoSsoUserResolver;
+use Illuminate\Auth\Events\Verified;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Password;
+use Illuminate\Support\Facades\URL;
 
 /** This tool sent no mail at all until 2026-08-02. */
 it('AC-MAIL-1: sends a reset link for a local account that forgot its password', function () {
@@ -77,4 +81,35 @@ it('AC-MAIL-5: tells the owner the first time Nexo ID is linked, and only then',
 
     Mail::assertQueued(NexoIdLinked::class, fn (NexoIdLinked $mail): bool => $mail->hasTo('ana@example.com'));
     Mail::assertQueuedCount(1);
+});
+
+it('AC-MAIL-6: a new local account gets the verification link without asking for it', function () {
+    Notification::fake();
+    config(['nexo.allow_registration' => true]);
+
+    $this->post(panelUrl('register'), [
+        'name' => 'Ada Lovelace',
+        'email' => 'ada@example.com',
+        'password' => 'secret-password-1',
+        'password_confirmation' => 'secret-password-1',
+    ])->assertRedirect(route('panel'));
+
+    // The framework only mails on Registered when the user is MustVerifyEmail;
+    // without it the link existed but nobody received it unless they asked twice.
+    Notification::assertSentTo(User::where('email', 'ada@example.com')->firstOrFail(), VerifyEmailQueued::class);
+});
+
+it('AC-MAIL-6: the signed link verifies the address once', function () {
+    Event::fake([Verified::class]);
+
+    $user = User::factory()->unverified()->create();
+    $url = URL::temporarySignedRoute('verification.verify', now()->addHour(), [
+        'id' => $user->getKey(),
+        'hash' => sha1($user->getEmailForVerification()),
+    ]);
+
+    $this->actingAs($user)->get($url)->assertRedirect(route('panel'));
+
+    expect($user->fresh()?->hasVerifiedEmail())->toBeTrue();
+    Event::assertDispatchedTimes(Verified::class, 1);
 });

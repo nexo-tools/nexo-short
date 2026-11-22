@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Notifications\ResetPasswordQueued;
 use App\Notifications\VerifyEmailQueued;
 use Database\Factories\UserFactory;
+use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -14,9 +15,11 @@ use Illuminate\Notifications\Notifiable;
 
 // Auth-mode groundwork (ADR-003): the standalone-local user. SSO linkage columns
 // (nexo_sub, etc.) are added in Phase 5 when Nexo ID integration lands.
+// MustVerifyEmail is what makes the framework mail the verification link on
+// Registered; nothing gates the panel on it (see EmailVerificationController).
 #[Fillable(['name', 'email', 'password'])]
 #[Hidden(['password', 'remember_token'])]
-class User extends Authenticatable
+class User extends Authenticatable implements MustVerifyEmail
 {
     /** @use HasFactory<UserFactory> */
     use HasFactory, Notifiable;
