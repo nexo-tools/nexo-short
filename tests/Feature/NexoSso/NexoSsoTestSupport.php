@@ -47,6 +47,71 @@ if (! function_exists('nexoSsoKeypair')) {
     }
 }
 
+if (! function_exists('nexoSsoExtraKeypair')) {
+    /**
+     * Another throwaway RSA keypair, one per $kid (cached): a rotated Nexo ID
+     * signing key for the JWKS rotation tests.
+     *
+     * @return array{private: string, jwk: array<string, string>}
+     */
+    function nexoSsoExtraKeypair(string $kid): array
+    {
+        static $pairs = [];
+        if (isset($pairs[$kid])) {
+            return $pairs[$kid];
+        }
+
+        $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+        openssl_pkey_export($key, $privatePem);
+        $details = openssl_pkey_get_details($key);
+        $b64url = fn (string $bin): string => rtrim(strtr(base64_encode($bin), '+/', '-_'), '=');
+
+        return $pairs[$kid] = [
+            'private' => $privatePem,
+            'jwk' => [
+                'kty' => 'RSA',
+                'alg' => 'RS256',
+                'use' => 'sig',
+                'kid' => $kid,
+                'n' => $b64url($details['rsa']['n']),
+                'e' => $b64url($details['rsa']['e']),
+            ],
+        ];
+    }
+}
+
+if (! function_exists('nexoSsoEnforceCsrf')) {
+    /**
+     * Turns the framework's CSRF check back on for this test: it skips itself
+     * while running unit tests (env "testing"), and the 419 paths are what is
+     * under test here.
+     */
+    function nexoSsoEnforceCsrf(TestCase $test): void
+    {
+        app()->instance('env', 'local');
+    }
+}
+
+if (! function_exists('nexoSsoLinkFlowSession')) {
+    /**
+     * Session data for a pending «Link my account» flow of $user answered by
+     * nexoSsoState(), as NexoSsoFlows stores it. Merge into withSession().
+     *
+     * @return array<string, mixed>
+     */
+    function nexoSsoLinkFlowSession(User $user, ?string $return = '/nexo-sso-tests/panel'): array
+    {
+        return ['nexo_sso.flows' => [hash('sha256', nexoSsoState()) => [
+            'mode' => NexoSsoFlows::LINK,
+            'verifier' => str_repeat('v', 64),
+            'nonce' => nexoSsoNonce(),
+            'return' => $return,
+            'created_at' => now()->getTimestamp(),
+            'user' => (string) $user->getAuthIdentifier(),
+        ]]];
+    }
+}
+
 if (! function_exists('nexoSsoNonce')) {
     /** The nonce the flow helpers plant and the default id_token echoes. */
     function nexoSsoNonce(): string

@@ -343,6 +343,18 @@ test('AC-RECHECK-11: public surfaces listed in the silent exclusions are never b
     Http::assertNothingSent();
 });
 
+test('AC-RECHECK-11: the fallback route (the 404 page) is never bounced either', function (): void {
+    Route::fallback(fn () => response('fallback-404', 404))->middleware(['web', NexoSsoSessionGuard::class]);
+    Http::fake();
+    $user = User::factory()->create();
+
+    $this->withSession(nexoSsoSignedIn($this, $user, checkedAgo: 3600))
+        ->get('/nexo-sso-tests/no/such/page')
+        ->assertNotFound()
+        ->assertSee('fallback-404');
+    Http::assertNothingSent();
+});
+
 test('AC-RECHECK-12: in sso mode a session Nexo ID does not govern is closed and re-entered through Nexo ID', function (): void {
     config(['nexo-sso.auth_mode' => 'sso']);
     $user = User::factory()->create();

@@ -1,6 +1,6 @@
 <?php
 
-// NEXO_SSO_* env contract (nexo-sso-client template v2). Identical across every
+// NEXO_SSO_* env contract (nexo-sso-client template v2.1). Identical across every
 // Nexo tool EXCEPT the keys marked ADAPTATION POINT (home and the silent
 // exclusions), which each tool fills with its own routes.
 return [
@@ -28,16 +28,24 @@ return [
     // all of Nexo" screen. It MUST be registered as a redirect URI of this
     // client on the provider (`nexo:sso-client:update --add-redirect=`), or the
     // provider refuses it and shows its own page instead (anti open-redirect).
+    // A «Cerrar sesión» whose page lost its session (419, or a guest) goes to
+    // end_session without a hint, with client_id: Nexo ID asks for confirmation
+    // and then uses this same URI.
     'post_logout_redirect_uri' => (string) env('NEXO_SSO_POST_LOGOUT_REDIRECT_URI', ''),
 
     /*
     | Auth mode of this tool (local | transition | sso). See the README.
     |   local       self-host default: local password login and registration, plus
-    |               "Continue with Nexo ID" when SSO is on.
+    |               "Continue with Nexo ID" when SSO is on (and POST /auth/nexo/link
+    |               for a password session that wants to join a Nexo ID).
     |   transition  Nexo ID first; email+password only for accounts not yet linked
     |               to Nexo ID, no local registration, no local "remember me"; a
     |               password session of an account already linked is closed.
-    |               From the day after NEXO_AUTH_TRANSITION_UNTIL it behaves as sso.
+    |               Joining an account is explicit: «Link my account» (POST
+    |               /auth/nexo/link, any email), and a Nexo ID that matches no
+    |               account asks «First time in <App>?» (/auth/nexo/new-account)
+    |               before creating one. From the day after
+    |               NEXO_AUTH_TRANSITION_UNTIL it behaves as sso.
     |   sso         only Nexo ID: local login, registration and reset answer 404,
     |               and a session Nexo ID does not govern is closed.
     | With SSO disabled the effective mode is always `local` (an instance can
@@ -92,7 +100,9 @@ return [
     // HTTP timeout (seconds) for every provider call — keeps degradation snappy. (AC-DEGRADE-2)
     'timeout' => (int) env('NEXO_SSO_TIMEOUT', 5),
 
-    // Cache TTLs (seconds) for the discovery document and JWKS. (AC-CFG-2)
+    // Cache TTLs (seconds) for the discovery document and JWKS. (AC-CFG-2) A token
+    // whose signature or kid doesn't match the cached JWKS re-fetches it once
+    // (key rotation), at most once a minute. (AC-JWKS)
     'discovery_ttl' => 3600,
     'jwks_ttl' => 3600,
 ];

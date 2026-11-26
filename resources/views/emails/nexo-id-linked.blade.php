@@ -9,6 +9,8 @@
     </p>
 
     <p class="nexo-muted nexo-rule" style="margin:20px 0 0; padding-top:16px; border-top:1px solid #e4e4e7; font-size:12px; line-height:1.6; color:#a1a1aa;">
-        {{ __('If you did not do this, change your password and write to us: your email address was verified by the identity provider, so someone with access to it linked the account.') }}
+        {{ ($how ?? 'email') === \App\Services\NexoSso\NexoSsoUserResolver::EXPLICIT
+            ? __('If you did not do this, change your password and write to us: someone who knew your password signed in here and linked the account.')
+            : __('If you did not do this, change your password and write to us: your email address was verified by the identity provider, so someone with access to it linked the account.') }}
     </p>
 </x-nexo-mail::layout>

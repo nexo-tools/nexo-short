@@ -34,6 +34,12 @@ final class NexoSsoSession
     public const RECHECK_STARTED_AT = 'nexo_sso.recheck_started_at';
 
     /**
+     * One-request message about "Link my account" (flashed): ['kind' => 'linked']
+     * or ['kind' => 'error', 'message' => …]. The transition banner shows it.
+     */
+    public const NOTICE = 'nexo_sso.notice';
+
+    /**
      * A fresh sign-in through Nexo ID. Call after Auth::login() + regenerate().
      *
      * @param  array<string, mixed>  $claims  the verified id_token claims
@@ -137,6 +143,33 @@ final class NexoSsoSession
         $request->session()->invalidate();
         $request->session()->regenerateToken();
         $request->session()->put('nexo_sso.silent_attempted', true);
+    }
+
+    /** The account was just joined to Nexo ID: tell the person on the next page. */
+    public static function noticeLinked(Request $request): void
+    {
+        $request->session()->flash(self::NOTICE, ['kind' => 'linked']);
+    }
+
+    /** Joining the account didn't happen: say why on the next page. */
+    public static function noticeError(Request $request, string $message): void
+    {
+        $request->session()->flash(self::NOTICE, ['kind' => 'error', 'message' => $message]);
+    }
+
+    /**
+     * The flashed notice, if any.
+     *
+     * @return array{kind: string, message: string}|null
+     */
+    public static function notice(Request $request): ?array
+    {
+        $notice = $request->hasSession() ? $request->session()->get(self::NOTICE) : null;
+        if (! is_array($notice) || ! in_array($notice['kind'] ?? null, ['linked', 'error'], true)) {
+            return null;
+        }
+
+        return ['kind' => (string) $notice['kind'], 'message' => (string) ($notice['message'] ?? '')];
     }
 
     /** "Your Nexo ID session ended": the signed-out screen, or 401 for JSON. */

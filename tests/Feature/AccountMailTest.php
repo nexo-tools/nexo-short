@@ -83,6 +83,20 @@ it('AC-MAIL-5: tells the owner the first time Nexo ID is linked, and only then',
     Mail::assertQueuedCount(1);
 });
 
+it('AC-MAIL-5: «Link my account» (maybe with another email) tells the owner too, with the password line', function () {
+    Mail::fake();
+
+    $user = User::factory()->create(['email' => 'ana@example.com']);
+    app(NexoSsoUserResolver::class)->link($user, ['sub' => 'sub-1', 'email' => 'ana.nexo@example.com', 'email_verified' => true]);
+
+    Mail::assertQueued(NexoIdLinked::class, fn (NexoIdLinked $mail): bool => $mail->hasTo('ana@example.com')
+        && $mail->how === NexoSsoUserResolver::EXPLICIT);
+
+    $html = (new NexoIdLinked($user, NexoSsoUserResolver::EXPLICIT))->render();
+    expect($html)->toContain(e(__('If you did not do this, change your password and write to us: someone who knew your password signed in here and linked the account.')))
+        ->not->toContain(e(__('If you did not do this, change your password and write to us: your email address was verified by the identity provider, so someone with access to it linked the account.')));
+});
+
 it('AC-MAIL-6: a new local account gets the verification link without asking for it', function () {
     Notification::fake();
     config(['nexo.allow_registration' => true]);

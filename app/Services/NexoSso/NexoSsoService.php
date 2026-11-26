@@ -6,10 +6,13 @@ namespace App\Services\NexoSso;
 
 use Firebase\JWT\JWK;
 use Firebase\JWT\JWT;
+use Firebase\JWT\SignatureInvalidException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use stdClass;
 use Throwable;
+use UnexpectedValueException;
 
 final class NexoSsoService
 {
@@ -21,6 +24,12 @@ final class NexoSsoService
 
     /** How long a seen logout_token jti is remembered (replay guard). */
     private const LOGOUT_TOKEN_JTI_TTL = 600;
+
+    /** At most one JWKS re-fetch per this many seconds (key rotation, §0.1 item 3). */
+    private const JWKS_REFRESH_EVERY = 60;
+
+    /** A kid-less token is tried against at most this many keys of the JWKS. */
+    private const KIDLESS_MAX_KEYS = 5;
 
     /**
      * Discovery document of the configured issuer, cached. Endpoints are never
@@ -131,10 +140,16 @@ final class NexoSsoService
      *     the session AND the client whose registered URIs bound the redirect.
      *   - post_logout_redirect_uri: where the provider sends the browser back.
      *
+     * Without a hint (the tool session already expired, or a stale form) it
+     * carries `client_id` instead: Nexo ID then asks «¿Cerrar sesión en todo
+     * Nexo?» before ending anything (a bare link can't sign anyone out), and
+     * honours post_logout_redirect_uri only if it is registered for that client.
+     *
      * Contract (enforced provider-side, see Nexo ID end_session controller): the
      * provider MUST validate post_logout_redirect_uri against the URIs registered
-     * for the id_token_hint's client and MUST NOT open-redirect. An unregistered
-     * (or hint-less) URI lands on the provider's own "signed out" page instead.
+     * for the id_token_hint's client (or for client_id when there's no hint) and
+     * MUST NOT open-redirect. An unregistered URI lands on the provider's own
+     * "signed out" page instead.
      */
     public function buildEndSessionUrl(?string $idTokenHint): ?string
     {
@@ -143,8 +158,11 @@ final class NexoSsoService
             return null;
         }
 
+        $hint = is_string($idTokenHint) && $idTokenHint !== '' ? $idTokenHint : null;
+
         $params = array_filter([
-            'id_token_hint' => $idTokenHint,
+            'id_token_hint' => $hint,
+            'client_id' => $hint === null ? (string) config('nexo-sso.client_id') : null,
             'post_logout_redirect_uri' => $this->postLogoutRedirectUri(),
         ], fn ($value): bool => is_string($value) && $value !== '');
 
@@ -300,6 +318,12 @@ final class NexoSsoService
      * alg=none and RS/HS confusion both fail here. "Now" is the app clock, so
      * tests can travel in time.
      *
+     * Key rotation: when the signature doesn't verify against the cached JWKS,
+     * or the token's kid isn't in it, the JWKS is fetched again and the token
+     * retried once. At most one re-fetch per minute for the whole app (a cache
+     * lock), so a stream of forged tokens can't turn into a stream of requests
+     * to Nexo ID. A failed re-fetch keeps the cached JWKS. (AC-JWKS)
+     *
      * @return array<string, mixed>
      */
     private function verifiedClaims(string $jwt, int $leeway, string $what): array
@@ -311,15 +335,15 @@ final class NexoSsoService
             JWT::$timestamp = now()->getTimestamp();
             JWT::$leeway = $leeway;
 
-            $jwks = $this->jwks();
-            $header = json_decode(JWT::urlsafeB64Decode(explode('.', $jwt)[0]), true) ?: [];
+            try {
+                $decoded = $this->decode($jwt, $this->jwks());
+            } catch (UnexpectedValueException $e) {
+                if (! $this->isUnknownKey($e) || ! $this->mayRefreshJwks()) {
+                    throw $e;
+                }
 
-            // Nexo ID's bridge signs without a kid header; with a single-key
-            // JWKS that's unambiguous, so use the key directly. With a kid (or
-            // multiple keys) defer to the keyset lookup.
-            $decoded = empty($header['kid']) && count($jwks['keys'] ?? []) === 1
-                ? JWT::decode($jwt, JWK::parseKey($jwks['keys'][0], 'RS256'))
-                : JWT::decode($jwt, JWK::parseKeySet($jwks, 'RS256'));
+                $decoded = $this->decode($jwt, $this->fetchJwks());
+            }
         } catch (Throwable $e) {
             throw new NexoSsoException($what.' verification failed: '.$e->getMessage(), previous: $e);
         } finally {
@@ -331,6 +355,60 @@ final class NexoSsoService
         $claims = json_decode((string) json_encode($decoded), true);
 
         return $claims;
+    }
+
+    /**
+     * One decode attempt against a JWKS. With a kid, the keyset lookup. Without
+     * one (Nexo ID signs kid-less, the id_token and the logout_token alike),
+     * the RS256 signing keys of the set in order: a single key is unambiguous,
+     * and while a rotation publishes the old and the new key side by side the
+     * token verifies against the one that signed it.
+     *
+     * @param  array<string, mixed>  $jwks
+     */
+    private function decode(string $jwt, array $jwks): stdClass
+    {
+        $header = json_decode(JWT::urlsafeB64Decode(explode('.', $jwt)[0]), true);
+
+        if (is_array($header) && ! empty($header['kid'])) {
+            return JWT::decode($jwt, JWK::parseKeySet($jwks, 'RS256'));
+        }
+
+        $keys = array_values(array_filter(
+            is_array($jwks['keys'] ?? null) ? $jwks['keys'] : [],
+            fn ($jwk): bool => is_array($jwk)
+                && ($jwk['kty'] ?? null) === 'RSA'
+                && ($jwk['alg'] ?? 'RS256') === 'RS256'
+                && ($jwk['use'] ?? 'sig') === 'sig',
+        ));
+
+        $miss = new UnexpectedValueException('"kid" empty and no RS256 key in the JWKS verifies the token');
+        foreach (array_slice($keys, 0, self::KIDLESS_MAX_KEYS) as $jwk) {
+            try {
+                return JWT::decode($jwt, JWK::parseKey($jwk, 'RS256'));
+            } catch (SignatureInvalidException $e) {
+                $miss = $e; // not this key: try the next one
+            }
+        }
+
+        throw $miss;
+    }
+
+    /** A signature that doesn't verify, or a kid the JWKS doesn't have: maybe a rotated key. */
+    private function isUnknownKey(UnexpectedValueException $e): bool
+    {
+        return $e instanceof SignatureInvalidException || str_starts_with($e->getMessage(), '"kid"');
+    }
+
+    /** True at most once per JWKS_REFRESH_EVERY seconds across the app (cache lock, never released). */
+    private function mayRefreshJwks(): bool
+    {
+        try {
+            return Cache::lock('nexo-sso.jwks-refresh', self::JWKS_REFRESH_EVERY)->get();
+        } catch (Throwable) {
+            // A cache store without locks: the same once-a-minute rule with add().
+            return Cache::add('nexo-sso.jwks-refresh-at', true, self::JWKS_REFRESH_EVERY);
+        }
     }
 
     /** @param  array<string, mixed>  $claims */
@@ -349,14 +427,31 @@ final class NexoSsoService
     /** @return array<string, mixed> */
     private function jwks(): array
     {
-        return Cache::remember(
-            'nexo-sso.jwks',
-            config('nexo-sso.jwks_ttl'),
-            fn (): array => $this->http()
-                ->get($this->discovery()['jwks_uri'])
-                ->throw()
-                ->json()
-        );
+        $cached = Cache::get('nexo-sso.jwks');
+
+        return is_array($cached) ? $cached : $this->fetchJwks();
+    }
+
+    /**
+     * The provider's JWKS, fetched now and cached for jwks_ttl. Throws (and
+     * leaves the cached copy alone) when the provider doesn't answer with one.
+     *
+     * @return array<string, mixed>
+     */
+    private function fetchJwks(): array
+    {
+        $jwks = $this->http()
+            ->get($this->discovery()['jwks_uri'])
+            ->throw()
+            ->json();
+
+        if (! is_array($jwks) || ! is_array($jwks['keys'] ?? null)) {
+            throw new NexoSsoException('The provider answered without a JWKS.');
+        }
+
+        Cache::put('nexo-sso.jwks', $jwks, (int) config('nexo-sso.jwks_ttl'));
+
+        return $jwks;
     }
 
     private function logoutJtiKey(string $jti): string

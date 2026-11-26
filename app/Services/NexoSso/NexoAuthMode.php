@@ -132,10 +132,18 @@ final class NexoAuthMode
     /**
      * Where `auth` sends a guest (bootstrap/app.php → redirectGuestsTo). In sso
      * mode a deep link goes straight through Nexo ID and comes back to itself,
-     * without ever showing /login. (§2.7)
+     * without ever showing /login. (§2.7) A guest's «Cerrar sesión» goes to Nexo
+     * ID's hint-less end_session in every mode while SSO is on.
      */
     public static function guestRedirectUrl(Request $request): string
     {
+        // «Cerrar sesión» from a page whose session is already gone: Nexo ID's
+        // end_session (it confirms first), never a login that would sign the
+        // person straight back in. (NexoSsoStaleLogout)
+        if (NexoSsoStaleLogout::applies($request)) {
+            return NexoSsoStaleLogout::url();
+        }
+
         if (! self::isSso()) {
             return route('login');
         }

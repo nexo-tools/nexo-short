@@ -118,19 +118,25 @@ test('AC-ENTER-5: with the provider unreachable a guest gets the friendly error,
         ->assertSessionHasErrors('nexo_sso');
 });
 
-test('AC-ENTER-6: in transition/sso a local password session enters through Nexo ID (how it gets linked)', function (): void {
-    config(['nexo-sso.auth_mode' => 'transition']);
+test('AC-ENTER-6: in transition and local modes a password session is simply let in — no implicit link through Nexo ID', function (string $mode): void {
+    config(['nexo-sso.auth_mode' => $mode, 'nexo-sso.transition_until' => now()->addMonth()->format('Y-m-d')]);
+    Http::fake();
+    $user = User::factory()->create(['email' => 'user@example.com']);
+
+    $this->actingAs($user)
+        ->get(route('nexo-sso.enter', ['to' => '/x']))
+        ->assertRedirect(url('/x'));
+
+    Http::assertNothingSent();
+    expect($user->fresh()->nexo_id_sub)->toBeNull()
+        ->and(session('nexo_sso.flows'))->toBeNull();
+})->with(['transition', 'local']);
+
+test('AC-ENTER-6: in sso mode a password session (it has no place there) goes through Nexo ID like a guest', function (): void {
+    config(['nexo-sso.auth_mode' => 'sso']);
     nexoSsoFakeProvider();
 
     $response = $this->actingAs(User::factory()->create())->get(route('nexo-sso.enter', ['to' => '/x']));
 
     expect((string) $response->headers->get('Location'))->toStartWith('https://nexoid.test/oauth/authorize?');
-});
-
-test('AC-ENTER-6: in local mode a local password session is simply let in', function (): void {
-    config(['nexo-sso.auth_mode' => 'local']);
-
-    $this->actingAs(User::factory()->create())
-        ->get(route('nexo-sso.enter', ['to' => '/x']))
-        ->assertRedirect(url('/x'));
 });

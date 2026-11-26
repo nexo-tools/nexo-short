@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\NexoSso;
 
 use Illuminate\Http\Request;
+use Illuminate\Routing\Route;
 use Illuminate\Support\Str;
 
 /**
@@ -46,9 +47,18 @@ final class NexoSsoRequest
         return $request->is('auth/nexo', 'auth/nexo/*') || $request->routeIs(self::AUTH_ROUTES);
     }
 
-    /** Public surfaces the tool listed in config (paths and route names). */
+    /**
+     * Surfaces no Nexo ID bounce may start from: the tool's fallback route (an
+     * unknown URL — the 404 page must render, not detour through Nexo ID), and
+     * the public surfaces the tool listed in config (paths and route names).
+     */
     public static function isExcluded(Request $request): bool
     {
+        $route = $request->route();
+        if ($route instanceof Route && $route->isFallback) {
+            return true;
+        }
+
         $paths = (array) config('nexo-sso.silent_excluded', []);
         if ($paths !== [] && $request->is($paths)) {
             return true;

@@ -7,6 +7,7 @@ use App\Http\Middleware\SetLocale;
 use App\Http\Middleware\ShortHostHeaders;
 use App\Mail\OperatorAlert;
 use App\Services\NexoSso\NexoAuthMode;
+use App\Services\NexoSso\NexoSsoStaleLogout;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -14,6 +15,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Route;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -137,6 +139,10 @@ return Application::configure(basePath: dirname(__DIR__))
 
             Mail::to($recipient)->queue(OperatorAlert::fromThrowable($e, request()?->fullUrl()));
         });
+        // «Cerrar sesión» from a page whose session expired (419): no "Page
+        // expired" — Nexo ID's end_session without a hint, which asks before
+        // ending anything (nexo-sso-client v2.1). Any other 419 is untouched.
+        $exceptions->render(fn (HttpException $e, Request $request) => NexoSsoStaleLogout::render($e, $request));
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request) => $request->is('api/*'),
         );

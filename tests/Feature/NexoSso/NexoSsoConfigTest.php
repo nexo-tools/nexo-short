@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
@@ -25,6 +26,9 @@ test('AC-CFG-1: with SSO disabled the endpoints return 404 and no network is tou
     $this->get('/auth/nexo/enter')->assertNotFound();
     $this->get('/auth/nexo/signed-out')->assertNotFound();
     $this->post('/auth/nexo/backchannel-logout', ['logout_token' => 'x'])->assertNotFound();
+    $this->get('/auth/nexo/new-account')->assertNotFound();
+    $this->post('/auth/nexo/new-account', ['choice' => 'create'])->assertNotFound();
+    $this->actingAs(User::factory()->create())->post('/auth/nexo/link')->assertNotFound();
     Http::assertNothingSent();
 });
 

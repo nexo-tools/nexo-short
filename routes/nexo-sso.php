@@ -13,6 +13,13 @@ if (! config('nexo-sso.enabled')) {
 Route::middleware(['web', 'guest'])->group(function (): void {
     Route::get('/auth/nexo/redirect', [NexoSsoController::class, 'redirect'])->name('nexo-sso.redirect');
     Route::get('/auth/nexo/silent', [NexoSsoController::class, 'silent'])->name('nexo-sso.silent');
+
+    // «First time in <App>?» (transition mode only; 404 otherwise): a Nexo ID
+    // sign-in that matched no account waits in the session (15 min) while the
+    // person chooses «Create my account» or «I already have an account with
+    // another email». POST + CSRF. (AC-NEWACCOUNT)
+    Route::get('/auth/nexo/new-account', [NexoSsoController::class, 'newAccount'])->name('nexo-sso.new-account');
+    Route::post('/auth/nexo/new-account', [NexoSsoController::class, 'storeNewAccount'])->name('nexo-sso.new-account.store');
 });
 
 Route::middleware('web')->group(function (): void {
@@ -34,8 +41,14 @@ Route::middleware(['web', 'auth'])->group(function (): void {
 
     // RP-initiated (central) logout. Point this tool's logout button here when SSO
     // is enabled: it ends the local session AND the Nexo ID session. POST + CSRF,
-    // mirroring the framework's own logout. (AC-LOGOUT-1)
+    // mirroring the framework's own logout. (AC-LOGOUT-1) With the page's session
+    // already gone (419, or a guest) it goes to Nexo ID's hint-less end_session,
+    // which confirms first (NexoSsoStaleLogout).
     Route::post('/auth/nexo/logout', [NexoSsoController::class, 'logout'])->name('nexo-sso.logout');
+
+    // «Link my account» (transition and local; 404 in sso): joins the signed-in
+    // local account to a Nexo ID, whatever the emails. POST + CSRF. (AC-JOIN)
+    Route::post('/auth/nexo/link', [NexoSsoController::class, 'link'])->name('nexo-sso.link');
 });
 
 // Back-channel logout: Nexo ID calls it server to server. Stateless by

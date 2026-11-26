@@ -1,4 +1,7 @@
-{{-- nexo-sso-client: the sign-in options for this tool's auth mode (§2.7, §5.4).
+{{-- Nexo Short (no longer a nexo-sso-client template file since v2.1: the
+     ecosystem's one login component is nexo-ui's <x-nexo-sign-in-options>,
+     which replaces this one with the chrome v2 port).
+     The sign-in options for this tool's auth mode (§2.7, §5.4).
      Drop it inside the login card and pass the tool's own email+password form
      as the slot; the component decides what shows:
 

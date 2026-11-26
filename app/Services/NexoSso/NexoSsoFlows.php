@@ -10,12 +10,15 @@ use Illuminate\Support\Str;
 
 /**
  * Pending authorize requests, one per `state`. Each flow keeps its own PKCE
- * verifier, nonce, mode (interactive | silent | recheck) and return path, so two
- * tabs bouncing at the same time never overwrite each other's state.
+ * verifier, nonce, mode (interactive | silent | recheck | link) and return
+ * path, so two tabs bouncing at the same time never overwrite each other's
+ * state.
  *
  * Storage follows who started the flow:
  *   - interactive / silent (guest): a small map in the session, keyed by the
  *     state's hash — the state is bound to this browser (login CSRF guard).
+ *   - link (signed in, "Link my account"): the same session map, plus the id
+ *     of the user who asked — the callback refuses it for anybody else.
  *   - recheck (signed in): the cache, bound to the signed-in user. Concurrent
  *     tab restores write the session in parallel and the last writer wins;
  *     the cache entry survives that, and only this user can redeem it.
@@ -29,6 +32,9 @@ final class NexoSsoFlows
     public const SILENT = 'silent';
 
     public const RECHECK = 'recheck';
+
+    /** "Link my account": a signed-in local account asks to be joined to a Nexo ID. */
+    public const LINK = 'link';
 
     private const SESSION_KEY = 'nexo_sso.flows';
 
@@ -55,8 +61,11 @@ final class NexoSsoFlows
             'created_at' => now()->getTimestamp(),
         ];
 
-        if ($mode === self::RECHECK) {
+        if ($mode === self::RECHECK || $mode === self::LINK) {
             $flow['user'] = (string) $request->user()?->getAuthIdentifier();
+        }
+
+        if ($mode === self::RECHECK) {
             Cache::put($this->cacheKey($state), $flow, self::TTL);
         } else {
             $flows = $this->sessionFlows($request);
@@ -74,8 +83,10 @@ final class NexoSsoFlows
     /**
      * The flow this callback answers, removed so it can't be redeemed twice.
      * Null for an unknown, expired, replayed or foreign state. (AC-FLOW-2)
+     * `user` is who started a link or recheck flow (null for guest flows): the
+     * caller of a link flow checks it against whoever is signed in now.
      *
-     * @return array{mode: string, verifier: string, nonce: string, return: ?string}|null
+     * @return array{mode: string, verifier: string, nonce: string, return: ?string, user: ?string}|null
      */
     public function pull(Request $request, string $state): ?array
     {
@@ -125,17 +136,19 @@ final class NexoSsoFlows
 
     /**
      * @param  array<string, mixed>  $flow
-     * @return array{mode: string, verifier: string, nonce: string, return: ?string}
+     * @return array{mode: string, verifier: string, nonce: string, return: ?string, user: ?string}
      */
     private function shape(array $flow): array
     {
         $return = $flow['return'] ?? null;
+        $user = $flow['user'] ?? null;
 
         return [
             'mode' => (string) ($flow['mode'] ?? self::INTERACTIVE),
             'verifier' => (string) ($flow['verifier'] ?? ''),
             'nonce' => (string) ($flow['nonce'] ?? ''),
             'return' => is_string($return) ? $return : null,
+            'user' => is_string($user) && $user !== '' ? $user : null,
         ];
     }
 

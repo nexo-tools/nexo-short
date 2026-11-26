@@ -188,10 +188,23 @@ test('AC-SILENT-4: excluded route NAMES never attempt (slug catch-alls)', functi
         ->assertSessionMissing('nexo_sso.silent_attempted');
 });
 
+test('AC-SILENT-11: the fallback route (an unknown URL, the 404 page) never attempts, with no config at all', function (): void {
+    config(['nexo-sso.silent_excluded' => [], 'nexo-sso.silent_excluded_routes' => []]);
+    Route::fallback(fn () => response('fallback-404', 404))->middleware(['web', NexoSsoSilentLogin::class]);
+
+    $response = nexoSsoWithSessionCookie($this)->get('/nexo-sso-tests/no/such/page');
+
+    $response->assertNotFound()->assertSessionMissing('nexo_sso.silent_attempted');
+    expect($response->headers->get('Location'))->toBeNull();
+
+    // Control: a real page of the same shape does attempt.
+    nexoSsoWithSessionCookie($this)->get('/nexo-sso-tests/probe')->assertRedirect();
+});
+
 test('AC-SILENT-5: logout marks the fresh session so silent SSO cannot immediately sign the user back in', function (): void {
     nexoSsoFakeProvider();
 
-    $response = $this->actingAs(User::factory()->create())->post(route('nexo-sso.logout'));
+    $response = $this->withSession(nexoSsoSignedIn($this, User::factory()->create()))->post(route('nexo-sso.logout'));
 
     $response->assertRedirect(); // RP-initiated logout redirect (end_session)
     $this->assertGuest();

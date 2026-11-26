@@ -1,15 +1,15 @@
 <?php
 
 // Auth modes (NEXO_AUTH_MODE = local | transition | sso, §2.7): what each
-// credential surface does, where `auth` sends a guest, and what the login
-// options component shows. Throwaway routes, so the suite doesn't depend on
-// the tool's own auth controllers (those get their own tests). (AC-AUTHMODE)
+// credential surface does and where `auth` sends a guest. Throwaway routes, so
+// the suite doesn't depend on the tool's own auth controllers (those get their
+// own tests). The login screen itself is nexo-ui's <x-nexo-sign-in-options>
+// (its guardian LoginNexoIdFirstTest). (AC-AUTHMODE)
 
 use App\Http\Middleware\EnsureLocalAuth;
 use App\Services\NexoSso\NexoAuthMode;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\Route;
 
 require_once __DIR__.'/NexoSsoTestSupport.php';
@@ -31,11 +31,6 @@ beforeEach(function (): void {
         Route::post('/nexo-sso-tests/forgot', fn () => 'password-ok')->middleware(EnsureLocalAuth::class.':password');
     });
 });
-
-function nexoSsoRenderLogin(): string
-{
-    return Blade::render('<x-nexo-sso.login><form data-local-form>LOCAL FORM</form></x-nexo-sso.login>');
-}
 
 test('AC-AUTHMODE-1: local mode keeps every local surface open', function (): void {
     $this->post('/nexo-sso-tests/login')->assertOk();
@@ -109,44 +104,3 @@ test('AC-AUTHMODE-6: in local and transition modes `auth` sends a guest to /logi
 
     expect(NexoAuthMode::guestRedirectUrl(Request::create('/x')))->toBe(route('login'));
 })->with(['local', 'transition']);
-
-test('AC-AUTHMODE-7: login options — sso shows only "Continue with Nexo ID" and Nexo ID sign-up', function (): void {
-    config(['nexo-sso.auth_mode' => 'sso']);
-
-    $html = nexoSsoRenderLogin();
-
-    expect($html)->toContain(__('Continue with Nexo ID'))
-        ->toContain(route('nexo-sso.redirect'))
-        ->toContain('https://nexoid.test/register')
-        ->not->toContain('LOCAL FORM');
-});
-
-test('AC-AUTHMODE-7: login options — transition puts Nexo ID first, the cutover date, and folds the form', function (): void {
-    config(['nexo-sso.auth_mode' => 'transition', 'nexo-sso.transition_until' => '2027-01-31']);
-    $this->travelTo(now()->setDate(2026, 12, 1));
-    app()->setLocale('es');
-
-    $html = nexoSsoRenderLogin();
-
-    expect(strpos($html, route('nexo-sso.redirect')))->toBeLessThan(strpos($html, 'LOCAL FORM'))
-        ->and($html)->toContain('<details')
-        ->toContain('Usar email y contraseña')
-        ->toContain('1 de febrero de 2027')
-        ->toContain('https://nexoid.test/register');
-});
-
-test('AC-AUTHMODE-7: login options — local with SSO puts Nexo ID first and the form open', function (): void {
-    $html = nexoSsoRenderLogin();
-
-    expect(strpos($html, route('nexo-sso.redirect')))->toBeLessThan(strpos($html, 'LOCAL FORM'))
-        ->and($html)->not->toContain('<details')
-        ->not->toContain('https://nexoid.test/register');
-});
-
-test('AC-AUTHMODE-7: login options — local without SSO is just the form', function (): void {
-    config(['nexo-sso.enabled' => false]);
-
-    $html = nexoSsoRenderLogin();
-
-    expect($html)->toContain('LOCAL FORM')->not->toContain(__('Continue with Nexo ID'));
-});

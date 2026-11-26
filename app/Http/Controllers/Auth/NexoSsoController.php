@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
+use App\Models\User;
 use App\Services\NexoSso\NexoAuthMode;
 use App\Services\NexoSso\NexoSsoFlows;
+use App\Services\NexoSso\NexoSsoLinkConflictException;
 use App\Services\NexoSso\NexoSsoLinkRefusedException;
+use App\Services\NexoSso\NexoSsoNewAccount;
 use App\Services\NexoSso\NexoSsoRequest;
 use App\Services\NexoSso\NexoSsoRevocations;
 use App\Services\NexoSso\NexoSsoService;
@@ -21,9 +24,10 @@ use Illuminate\Support\Facades\Auth;
 use Throwable;
 
 /**
- * The Nexo ID client endpoints (nexo-sso-client v2). Identical in every tool:
- * what differs per tool lives in config('nexo-sso.home') and the
- * silent exclusions (adaptation points), and in NexoSsoUserResolver::newUser().
+ * The Nexo ID client endpoints (nexo-sso-client v2.1). Identical in every tool:
+ * what differs per tool lives in config('nexo-sso.home') and the silent
+ * exclusions (adaptation points), in NexoSsoUserResolver::newUser()/linked(),
+ * and in the layout of the signed-out and new-account views.
  */
 class NexoSsoController extends Controller
 {
@@ -81,9 +85,10 @@ class NexoSsoController extends Controller
      * session, the Nexo ID login otherwise — and back to `to` either way. `to`
      * must be a path of this origin; anything else lands on the panel.
      *
-     * A signed-in session Nexo ID does not govern (a password login) goes
-     * through Nexo ID too in transition/sso: entering "with Nexo ID" is how an
-     * unlinked account gets linked. In local mode it's simply let in. (AC-ENTER)
+     * A signed-in password session (local or transition) is simply let in:
+     * joining an account to Nexo ID is only ever explicit, through
+     * nexo-sso.link. In sso mode such a session has no place (the guard closes
+     * it), so it goes through Nexo ID like a guest. (AC-ENTER)
      */
     public function enter(Request $request, NexoSsoService $sso, NexoSsoFlows $flows): RedirectResponse
     {
@@ -91,7 +96,7 @@ class NexoSsoController extends Controller
 
         $to = NexoSsoRequest::safePath($request->query('to')) ?? NexoSsoRequest::home();
 
-        if (Auth::check() && (NexoSsoSession::isSso($request) || NexoAuthMode::isLocal())) {
+        if (Auth::check() && (NexoSsoSession::isSso($request) || ! NexoAuthMode::isSso())) {
             return redirect()->to(url($to));
         }
 
@@ -102,6 +107,94 @@ class NexoSsoController extends Controller
         }
 
         return redirect()->away($url);
+    }
+
+    /**
+     * «Link my account» (POST + CSRF, signed in): joins this local account to a
+     * Nexo ID through a `link` flow bound to the signed-in user, whatever email
+     * either side has. In transition and in local mode (never in sso, where a
+     * password session is closed anyway). `to` = where to come back. (AC-JOIN)
+     */
+    public function link(Request $request, NexoSsoService $sso, NexoSsoFlows $flows): RedirectResponse
+    {
+        abort_unless(config('nexo-sso.enabled') && ! NexoAuthMode::isSso(), 404);
+
+        $to = NexoSsoRequest::safePath($request->input('to')) ?? NexoSsoRequest::home();
+
+        if (NexoSsoSession::isSso($request)) {
+            return redirect()->to(url($to)); // already a Nexo ID session: nothing to join
+        }
+
+        try {
+            $url = $this->authorizeUrl($request, $sso, $flows, NexoSsoFlows::LINK, return: $to);
+        } catch (Throwable) {
+            NexoSsoSession::noticeError($request, __('Sign-in with Nexo ID is temporarily unavailable. Please try again later.'));
+
+            return redirect()->to(url($to));
+        }
+
+        return redirect()->away($url);
+    }
+
+    /**
+     * «First time in <App>?» (transition): a Nexo ID sign-in that matched no
+     * account waits in the session; the person chooses between creating an
+     * account and signing in with the one they already have. (AC-NEWACCOUNT)
+     */
+    public function newAccount(Request $request): Response|RedirectResponse
+    {
+        abort_unless(config('nexo-sso.enabled') && NexoAuthMode::isTransition(), 404);
+
+        $email = NexoSsoNewAccount::email($request);
+        if ($email === null) {
+            return redirect()->route('login'); // nothing waiting (or the 15 minutes passed)
+        }
+
+        return response()
+            ->view('nexo-sso.new-account', ['email' => $email, 'app' => (string) config('app.name')])
+            ->header('Cache-Control', 'no-store, private')
+            ->header('X-Robots-Tag', 'noindex');
+    }
+
+    /**
+     * The choice on «First time in <App>?» (POST + CSRF). `create`: the account
+     * is created from the waiting claims and the person is in. `existing`: the
+     * claims are armed and the person goes to the password login — signing in
+     * there within the window joins that account (NexoSsoLinkOnPasswordLogin).
+     */
+    public function storeNewAccount(Request $request, NexoSsoUserResolver $resolver): RedirectResponse
+    {
+        abort_unless(config('nexo-sso.enabled') && NexoAuthMode::isTransition(), 404);
+
+        $pending = NexoSsoNewAccount::pending($request);
+        if ($pending === null) {
+            return $this->failed(__('Your Nexo ID sign-in expired. Please try again.'));
+        }
+
+        if ($request->input('choice') === 'existing') {
+            NexoSsoNewAccount::arm($request);
+            if ($pending['return'] !== null && ! $request->session()->has('url.intended')) {
+                $request->session()->put('url.intended', url($pending['return']));
+            }
+
+            return redirect()->route('login');
+        }
+
+        NexoSsoNewAccount::forget($request);
+
+        try {
+            // Someone may have joined this Nexo ID (or an account with its
+            // verified email) in the meantime: that account wins over a new one.
+            $user = $resolver->find($pending['claims']) ?? $resolver->create($pending['claims']);
+        } catch (NexoSsoLinkRefusedException) {
+            return $this->failed(__('An account with this email already exists. Verify your email on Nexo ID first.'));
+        } catch (Throwable $e) {
+            report($e);
+
+            return $this->failed(__('Sign-in with Nexo ID failed. Please try again.'));
+        }
+
+        return $this->signIn($request, $user, $pending['claims'], $pending['id_token'], $pending['return'], silent: false);
     }
 
     /**
@@ -157,6 +250,13 @@ class NexoSsoController extends Controller
             return $this->completeRecheck($request, $sso, $flow);
         }
 
+        if ($flow['mode'] === NexoSsoFlows::LINK) {
+            return $this->completeLink($request, $sso, $resolver, $flow);
+        }
+
+        // A new sign-in supersedes a «First time in <App>?» left waiting.
+        NexoSsoNewAccount::forget($request);
+
         return $this->completeSignIn($request, $sso, $resolver, $flow, $flow['mode'] === NexoSsoFlows::SILENT);
     }
 
@@ -168,16 +268,22 @@ class NexoSsoController extends Controller
      * the back channel. Nexo ID returns the browser to post_logout_redirect_uri
      * (default: this tool's signed-out screen). Best-effort: a provider hiccup
      * never blocks the local logout that already happened. (AC-LOGOUT-1)
+     *
+     * A password session (local or transition, not joined to Nexo ID in this
+     * session) only ends here: there is no Nexo ID session of its own to end.
+     * A guest — the page's session already gone — never reaches this: `auth`
+     * sends it to the hint-less end_session (NexoSsoStaleLogout).
      */
     public function logout(Request $request, NexoSsoService $sso): RedirectResponse
     {
         $idTokenHint = (string) $request->session()->get(NexoSsoSession::ID_TOKEN, '');
+        $governed = NexoSsoSession::isSso($request);
 
         // A logout must stick: the fresh session carries the silent mark, so
         // the next guest page doesn't sign the user straight back in. (AC-SILENT-5)
         NexoSsoSession::end($request);
 
-        if (config('nexo-sso.enabled')) {
+        if (config('nexo-sso.enabled') && $governed) {
             try {
                 $endSessionUrl = $sso->buildEndSessionUrl($idTokenHint !== '' ? $idTokenHint : null);
                 if ($endSessionUrl !== null) {
@@ -252,7 +358,12 @@ class NexoSsoController extends Controller
      * with a `nexo_sso` error; silent ones are invisible (back to where the
      * visitor was going).
      *
-     * @param  array{mode: string, verifier: string, nonce: string, return: ?string}  $flow
+     * In transition, a Nexo ID that matches no account (neither by sub nor by
+     * email) doesn't create one on the spot: the interactive sign-in asks
+     * «First time in <App>?» first (/auth/nexo/new-account), and a silent one
+     * just stays a guest — nobody gets a question they didn't ask for.
+     *
+     * @param  array{mode: string, verifier: string, nonce: string, return: ?string, user: ?string}  $flow
      */
     private function completeSignIn(Request $request, NexoSsoService $sso, NexoSsoUserResolver $resolver, array $flow, bool $silent): RedirectResponse
     {
@@ -270,7 +381,19 @@ class NexoSsoController extends Controller
             $tokens = $sso->exchangeCode((string) $request->query('code'), $flow['verifier']);
             $idToken = (string) ($tokens['id_token'] ?? '');
             $claims = $sso->validateIdToken($idToken, $flow['nonce']); // AC-FLOW-3, AC-NONCE-1
-            $user = $resolver->resolve($claims);
+            $user = $resolver->find($claims);
+
+            if ($user === null && NexoAuthMode::isTransition()) {
+                if ($silent) {
+                    return $this->silentFallback($flow['return']);
+                }
+
+                NexoSsoNewAccount::hold($request, $claims, $idToken, $flow['return']);
+
+                return redirect()->route('nexo-sso.new-account');
+            }
+
+            $user ??= $resolver->create($claims);
         } catch (NexoSsoLinkRefusedException) {
             return $silent
                 ? $this->silentFallback($flow['return']) // they'll see it if they sign in interactively
@@ -284,6 +407,16 @@ class NexoSsoController extends Controller
                 : $this->failed(__('Sign-in with Nexo ID failed. Please try again.'));
         }
 
+        return $this->signIn($request, $user, $claims, $idToken, $flow['return'], $silent);
+    }
+
+    /**
+     * Opens the tool session of a Nexo ID sign-in and sends the person on.
+     *
+     * @param  array<string, mixed>  $claims  the verified id_token claims
+     */
+    private function signIn(Request $request, User $user, array $claims, string $idToken, ?string $return, bool $silent): RedirectResponse
+    {
         // Tool-owned session, never a tool "remember me": Nexo ID governs how
         // long the person stays signed in. (AC-SESS-1)
         Auth::login($user);
@@ -295,16 +428,62 @@ class NexoSsoController extends Controller
         // Silent: a deep link `auth` saved before (url.intended) wins over the
         // page the attempt started from. (AC-SILENT-6)
         if ($silent) {
-            return redirect()->intended(url($flow['return'] ?? NexoSsoRequest::home()));
+            return redirect()->intended(url($return ?? NexoSsoRequest::home()));
         }
 
-        if ($flow['return'] !== null) {
+        if ($return !== null) {
             $request->session()->forget('url.intended');
 
-            return redirect()->to(url($flow['return']));
+            return redirect()->to(url($return));
         }
 
         return redirect()->intended($this->home());
+    }
+
+    /**
+     * «Link my account» came back. Only for the user who asked (anyone else
+     * signed in now, or nobody, is refused); the Nexo ID must not belong to
+     * another account, nor this account to another Nexo ID. Then the account
+     * is joined — whatever the emails — and the session becomes a Nexo ID one.
+     * Every refusal leaves the local session as it was. (AC-JOIN)
+     *
+     * @param  array{mode: string, verifier: string, nonce: string, return: ?string, user: ?string}  $flow
+     */
+    private function completeLink(Request $request, NexoSsoService $sso, NexoSsoUserResolver $resolver, array $flow): RedirectResponse
+    {
+        $return = url($flow['return'] ?? NexoSsoRequest::home());
+        $user = $request->user();
+
+        if (! $user instanceof User) {
+            return $this->failed(__('The sign-in request could not be validated. Please try again.'));
+        }
+
+        if ($flow['user'] === null || ! hash_equals($flow['user'], (string) $user->getAuthIdentifier())) {
+            return $this->linkFailed($request, $return, __('The sign-in request could not be validated. Please try again.'));
+        }
+
+        if ($request->filled('error') || ! $request->filled('code')) {
+            return $this->linkFailed($request, $return, __('Your account was not linked. Please try again.'));
+        }
+
+        try {
+            $tokens = $sso->exchangeCode((string) $request->query('code'), $flow['verifier']);
+            $idToken = (string) ($tokens['id_token'] ?? '');
+            $claims = $sso->validateIdToken($idToken, $flow['nonce']);
+            $resolver->link($user, $claims);
+        } catch (NexoSsoLinkConflictException $e) {
+            return $this->linkFailed($request, $return, $e->userMessage());
+        } catch (Throwable $e) {
+            report($e);
+
+            return $this->linkFailed($request, $return, __('Your account was not linked. Please try again.'));
+        }
+
+        $request->session()->regenerate();
+        NexoSsoSession::establish($request, $claims, $idToken);
+        NexoSsoSession::noticeLinked($request);
+
+        return redirect()->to($return);
     }
 
     /**
@@ -313,7 +492,7 @@ class NexoSsoController extends Controller
      * Nexo ID session ended"); anything else (the provider misbehaving) keeps
      * the session and retries later — fail-open. (AC-RECHECK)
      *
-     * @param  array{mode: string, verifier: string, nonce: string, return: ?string}  $flow
+     * @param  array{mode: string, verifier: string, nonce: string, return: ?string, user: ?string}  $flow
      */
     private function completeRecheck(Request $request, NexoSsoService $sso, array $flow): RedirectResponse
     {
@@ -379,6 +558,14 @@ class NexoSsoController extends Controller
     private function failed(string $message): RedirectResponse
     {
         return redirect()->route('login')->withErrors(['nexo_sso' => $message]);
+    }
+
+    /** «Link my account» didn't happen: back where it started, the session untouched, with the reason. */
+    private function linkFailed(Request $request, string $return, string $message): RedirectResponse
+    {
+        NexoSsoSession::noticeError($request, $message);
+
+        return redirect()->to($return);
     }
 
     private function home(): string
