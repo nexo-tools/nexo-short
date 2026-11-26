@@ -88,5 +88,9 @@ Route::middleware('setlocale')->group(function () {
 // Nexo ID SSO (reusable client template, ADR-003). No-op when NEXO_SSO_ENABLED is
 // false (default): standalone auth stays intact and no SSO routes are registered.
 // These routes live on the panel host (they need a session — the short host is
-// cookieless), so the provider's redirect URI must be on the panel host.
-require __DIR__.'/nexo-sso.php';
+// cookieless), so the provider's redirect URI must be on the panel host. Inside
+// setlocale so the "signed out" screen speaks the person's language (the
+// back-channel endpoint has no web stack, so its locale cookie is never sent).
+Route::middleware('setlocale')->group(function () {
+    require __DIR__.'/nexo-sso.php';
+});

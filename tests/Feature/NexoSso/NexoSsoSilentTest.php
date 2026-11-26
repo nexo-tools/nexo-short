@@ -2,6 +2,7 @@
 
 use App\Http\Middleware\NexoSsoSilentLogin;
 use App\Models\User;
+use App\Services\NexoSso\NexoSsoFlows;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Foundation\Testing\TestCase;
 use Illuminate\Support\Facades\Http;
@@ -49,20 +50,20 @@ test('AC-SILENT-1: the silent authorize request is the standard one (PKCE+state+
     $response = $this->get(route('nexo-sso.silent'));
 
     $response->assertRedirect();
-    parse_str((string) parse_url((string) $response->headers->get('Location'), PHP_URL_QUERY), $query);
+    $query = nexoSsoAuthorizeQuery($response);
+    $flow = nexoSsoStoredFlow($query['state']);
 
     expect($query['prompt'])->toBe('none')
         ->and($query['response_type'])->toBe('code')
         ->and($query['redirect_uri'])->toBe(route('nexo-sso.callback'))
-        ->and($query['state'])->toBe(session('nexo_sso.state'))
-        ->and($query['nonce'])->toBe(session('nexo_sso.nonce'))
+        ->and($query['nonce'])->toBe($flow['nonce'])
         ->and($query['code_challenge_method'])->toBe('S256')
         ->and($query['code_challenge'])->toBe(
-            rtrim(strtr(base64_encode(hash('sha256', session('nexo_sso.verifier'), true)), '+/', '-_'), '=')
+            rtrim(strtr(base64_encode(hash('sha256', $flow['verifier'], true)), '+/', '-_'), '=')
         );
 
-    // The attempt is marked as silent, so the callback picks the silent UX.
-    $response->assertSessionHas('nexo_sso.silent', true);
+    // The flow is saved as silent, so the callback picks the silent UX.
+    expect($flow['mode'])->toBe(NexoSsoFlows::SILENT);
     $response->assertSessionHas('nexo_sso.silent_attempted', true);
 });
 
@@ -70,15 +71,11 @@ test('AC-SILENT-1: a silent callback carrying a code signs the user in and retur
     nexoSsoFakeProvider(); // default id_token echoes the session nonce
 
     $response = $this
-        ->withSession([
-            'nexo_sso.state' => str_repeat('s', 40),
-            'nexo_sso.verifier' => str_repeat('v', 64),
-            'nexo_sso.nonce' => nexoSsoNonce(),
-            'nexo_sso.silent' => true,
+        ->withSession(nexoSsoFlowSession(NexoSsoFlows::SILENT) + [
             'nexo_sso.silent_attempted' => true,
             'url.intended' => url('/target-page'),
         ])
-        ->get(route('nexo-sso.callback', ['code' => 'auth-code', 'state' => str_repeat('s', 40)]));
+        ->get(route('nexo-sso.callback', ['code' => 'auth-code', 'state' => nexoSsoState()]));
 
     $this->assertAuthenticated();
     $response->assertRedirect(url('/target-page'));
@@ -88,15 +85,11 @@ test('AC-SILENT-2: login_required after a silent attempt stays guest, shows no e
     Http::fake();
 
     $response = $this
-        ->withSession([
-            'nexo_sso.state' => str_repeat('s', 40),
-            'nexo_sso.verifier' => str_repeat('v', 64),
-            'nexo_sso.nonce' => nexoSsoNonce(),
-            'nexo_sso.silent' => true,
+        ->withSession(nexoSsoFlowSession(NexoSsoFlows::SILENT) + [
             'nexo_sso.silent_attempted' => true,
             'url.intended' => url('/target-page'),
         ])
-        ->get(route('nexo-sso.callback', ['error' => 'login_required', 'state' => str_repeat('s', 40)]));
+        ->get(route('nexo-sso.callback', ['error' => 'login_required', 'state' => nexoSsoState()]));
 
     $this->assertGuest();
     $response->assertRedirect(url('/target-page'));
@@ -110,8 +103,8 @@ test('AC-SILENT-2: interaction_required is handled the same silent way', functio
     Http::fake();
 
     $response = $this
-        ->withSession(['nexo_sso.silent' => true, 'nexo_sso.silent_attempted' => true, 'url.intended' => url('/target-page')])
-        ->get(route('nexo-sso.callback', ['error' => 'interaction_required']));
+        ->withSession(nexoSsoFlowSession(NexoSsoFlows::SILENT) + ['nexo_sso.silent_attempted' => true, 'url.intended' => url('/target-page')])
+        ->get(route('nexo-sso.callback', ['error' => 'interaction_required', 'state' => nexoSsoState()]));
 
     $this->assertGuest();
     $response->assertRedirect(url('/target-page'));
@@ -128,9 +121,7 @@ test('AC-SILENT-2: the next pageload after a failed attempt does not redirect ag
 });
 
 test('AC-SILENT-2: an interactive (non-silent) error callback still surfaces the error', function (): void {
-    $this
-        ->withSession(['nexo_sso.state' => str_repeat('s', 40)])
-        ->get(route('nexo-sso.callback', ['error' => 'access_denied', 'state' => str_repeat('s', 40)]))
+    nexoSsoErrorCallback($this, 'access_denied', NexoSsoFlows::INTERACTIVE)
         ->assertRedirect(route('login'))
         ->assertSessionHasErrors('nexo_sso');
     $this->assertGuest();
@@ -215,14 +206,8 @@ test('AC-SILENT-6: an intended destination already saved (the deep link auth sto
 test('AC-SILENT-6: the silent round trip then lands on that saved destination', function (): void {
     nexoSsoFakeProvider();
 
-    $this->withSession([
-        'nexo_sso.state' => str_repeat('s', 40),
-        'nexo_sso.verifier' => str_repeat('v', 64),
-        'nexo_sso.nonce' => nexoSsoNonce(),
-        'nexo_sso.silent' => true,
-        'url.intended' => url('/deep/link'),
-    ])
-        ->get(route('nexo-sso.callback', ['code' => 'auth-code', 'state' => str_repeat('s', 40)]))
+    $this->withSession(nexoSsoFlowSession(NexoSsoFlows::SILENT) + ['url.intended' => url('/deep/link')])
+        ->get(route('nexo-sso.callback', ['code' => 'auth-code', 'state' => nexoSsoState()]))
         ->assertRedirect(url('/deep/link'));
     $this->assertAuthenticated();
 });

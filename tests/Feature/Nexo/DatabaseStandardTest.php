@@ -31,6 +31,7 @@ const EXPECTED_TABLES = [
     'job_batches',
     'jobs',
     'links',
+    'nexo_sso_revocations',
     'password_reset_tokens',
     'reports',
     'sessions',

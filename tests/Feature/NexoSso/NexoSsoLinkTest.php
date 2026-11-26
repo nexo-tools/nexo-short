@@ -18,7 +18,7 @@ beforeEach(function (): void {
 test('AC-LINK-1: first SSO login with no local account creates and links a local user', function (): void {
     nexoSsoFakeProvider();
 
-    nexoSsoCallback($this)->assertRedirect(route('panel'));
+    nexoSsoCallback($this)->assertRedirect(config('nexo-sso.home'));
 
     $user = User::query()->where('email', 'user@example.com')->first();
     expect($user)->not->toBeNull()
@@ -47,7 +47,7 @@ test('AC-LINK-2: a provider-verified email links the existing local account', fu
 
     nexoSsoFakeProvider();
 
-    nexoSsoCallback($this)->assertRedirect(route('panel'));
+    nexoSsoCallback($this)->assertRedirect(config('nexo-sso.home'));
     expect($local->fresh()->nexo_id_sub)->toBe('user-uuid-0001')
         ->and(User::query()->count())->toBe(1);
     $this->assertAuthenticatedAs($local->fresh());
@@ -62,7 +62,7 @@ test('AC-LINK-3: returning users match by sub even if their email changed on Nex
         'id_token' => nexoSsoIdToken(['email' => 'brand-new@example.com']),
     ]);
 
-    nexoSsoCallback($this)->assertRedirect(route('panel'));
+    nexoSsoCallback($this)->assertRedirect(config('nexo-sso.home'));
 
     $this->assertAuthenticatedAs($linked->fresh());
     expect(User::query()->count())->toBe(1); // no duplicate account

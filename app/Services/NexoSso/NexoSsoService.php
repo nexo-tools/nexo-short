@@ -13,6 +13,15 @@ use Throwable;
 
 final class NexoSsoService
 {
+    /** The `events` member every back-channel logout_token must carry. */
+    public const BACKCHANNEL_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
+
+    /** Clock tolerance (seconds) for a logout_token's iat. (§2.3: ±5 min) */
+    private const LOGOUT_TOKEN_IAT_WINDOW = 300;
+
+    /** How long a seen logout_token jti is remembered (replay guard). */
+    private const LOGOUT_TOKEN_JTI_TTL = 600;
+
     /**
      * Discovery document of the configured issuer, cached. Endpoints are never
      * hard-coded: a self-hosted instance may lay them out differently. (AC-CFG-2)
@@ -47,6 +56,38 @@ final class NexoSsoService
     }
 
     /**
+     * Is Nexo ID answering? Asked before a re-validation bounce so a provider
+     * outage never strands a signed-in user on an error page (fail-open, R8). A
+     * good answer is cached for probe_ttl seconds; a failure for probe_retry
+     * seconds, during which nobody is bounced.
+     */
+    public function isReachable(): bool
+    {
+        $known = Cache::get('nexo-sso.probe');
+        if ($known === 'up' || $known === 'down') {
+            return $known === 'up';
+        }
+
+        $timeout = (int) config('nexo-sso.probe_timeout', 2);
+
+        try {
+            $reachable = Http::timeout($timeout)->connectTimeout($timeout)
+                ->get(config('nexo-sso.issuer').'/.well-known/openid-configuration')
+                ->successful();
+        } catch (Throwable) {
+            $reachable = false;
+        }
+
+        Cache::put(
+            'nexo-sso.probe',
+            $reachable ? 'up' : 'down',
+            $reachable ? (int) config('nexo-sso.probe_ttl', 60) : (int) config('nexo-sso.probe_retry', 300),
+        );
+
+        return $reachable;
+    }
+
+    /**
      * Authorization request: code + PKCE(S256) + state + nonce. (AC-FLOW-1, AC-NONCE-1)
      *
      * $prompt: OIDC `prompt` value — `none` performs a silent attempt (the
@@ -72,6 +113,17 @@ final class NexoSsoService
     }
 
     /**
+     * Where Nexo ID sends the browser after a central logout: the configured
+     * URI, or this tool's own signed-out screen at <APP_URL>/auth/nexo/signed-out.
+     */
+    public function postLogoutRedirectUri(): string
+    {
+        $configured = (string) config('nexo-sso.post_logout_redirect_uri', '');
+
+        return $configured !== '' ? $configured : rtrim((string) config('app.url'), '/').'/auth/nexo/signed-out';
+    }
+
+    /**
      * RP-initiated (front-channel) logout URL, per OIDC session management. Null
      * when the provider advertises no `end_session_endpoint` (discovery) — callers
      * then fall back to a local-only logout. The URL carries:
@@ -93,10 +145,10 @@ final class NexoSsoService
 
         $params = array_filter([
             'id_token_hint' => $idTokenHint,
-            'post_logout_redirect_uri' => config('nexo-sso.post_logout_redirect_uri'),
+            'post_logout_redirect_uri' => $this->postLogoutRedirectUri(),
         ], fn ($value): bool => is_string($value) && $value !== '');
 
-        return $params === [] ? $endpoint : $endpoint.'?'.http_build_query($params);
+        return $endpoint.'?'.http_build_query($params);
     }
 
     /**
@@ -124,8 +176,8 @@ final class NexoSsoService
      * JWT::decode), iss, aud and nonce. Any failure throws — no session gets
      * created from an unverified token. (AC-FLOW-3, AC-NONCE-1)
      *
-     * $expectedNonce is the nonce this browser sent to /authorize (kept in the
-     * session). A missing/empty expected nonce, a token with no nonce claim, or a
+     * $expectedNonce is the nonce this browser sent to /authorize (kept with the
+     * flow). A missing/empty expected nonce, a token with no nonce claim, or a
      * mismatch all reject: an id_token minted for a different authorize request
      * cannot be replayed into this callback.
      *
@@ -137,36 +189,70 @@ final class NexoSsoService
             throw new NexoSsoException('Missing id_token in token response.');
         }
 
-        try {
-            $jwks = $this->jwks();
-            $header = json_decode(JWT::urlsafeB64Decode(explode('.', $idToken)[0]), true) ?: [];
-
-            // Nexo ID's bridge signs without a kid header; with a single-key
-            // JWKS that's unambiguous, so use the key directly. With a kid (or
-            // multiple keys) defer to the keyset lookup.
-            $decoded = empty($header['kid']) && count($jwks['keys'] ?? []) === 1
-                ? JWT::decode($idToken, JWK::parseKey($jwks['keys'][0], 'RS256'))
-                : JWT::decode($idToken, JWK::parseKeySet($jwks, 'RS256'));
-        } catch (Throwable $e) {
-            throw new NexoSsoException('id_token verification failed: '.$e->getMessage(), previous: $e);
-        }
-
-        /** @var array<string, mixed> $claims */
-        $claims = json_decode((string) json_encode($decoded), true);
-
-        if (($claims['iss'] ?? null) !== config('nexo-sso.issuer')) {
-            throw new NexoSsoException('id_token issuer mismatch.');
-        }
-
-        $audience = (array) ($claims['aud'] ?? []);
-        if (! in_array(config('nexo-sso.client_id'), $audience, true)) {
-            throw new NexoSsoException('id_token audience mismatch.');
-        }
+        $claims = $this->verifiedClaims($idToken, 0, 'id_token');
+        $this->assertIssuerAndAudience($claims, 'id_token');
 
         // Bind the token to this browser's authorize request. (AC-NONCE-1)
         $nonce = (string) ($claims['nonce'] ?? '');
         if ($expectedNonce === '' || $nonce === '' || ! hash_equals($expectedNonce, $nonce)) {
             throw new NexoSsoException('id_token nonce mismatch.');
+        }
+
+        return $claims;
+    }
+
+    /**
+     * Validate a back-channel logout_token (OIDC Back-Channel Logout 1.0 §2.6):
+     * RS256 signature against the same JWKS as the id_token (by kid), iss, aud,
+     * iat within ±5 min, exp not passed, the back-channel `events` member, NO
+     * nonce (an id_token can't be replayed as a logout), a sid or a sub, and a
+     * jti never seen before (remembered 10 min). Any failure throws. (AC-BCL-C)
+     *
+     * @return array<string, mixed> the verified claims
+     */
+    public function validateLogoutToken(string $logoutToken): array
+    {
+        if ($logoutToken === '' || substr_count($logoutToken, '.') !== 2) {
+            throw new NexoSsoException('Malformed logout_token.');
+        }
+
+        $claims = $this->verifiedClaims($logoutToken, self::LOGOUT_TOKEN_IAT_WINDOW, 'logout_token');
+        $this->assertIssuerAndAudience($claims, 'logout_token');
+
+        $now = now()->getTimestamp();
+
+        if (! is_numeric($claims['iat'] ?? null) || abs($now - (int) $claims['iat']) > self::LOGOUT_TOKEN_IAT_WINDOW) {
+            throw new NexoSsoException('logout_token iat outside the accepted window.');
+        }
+
+        // Strict: the decode above tolerates clock skew on iat, not on exp.
+        if (! is_numeric($claims['exp'] ?? null) || (int) $claims['exp'] <= $now) {
+            throw new NexoSsoException('logout_token expired.');
+        }
+
+        $events = $claims['events'] ?? null;
+        if (! is_array($events) || ! array_key_exists(self::BACKCHANNEL_EVENT, $events) || ! is_array($events[self::BACKCHANNEL_EVENT])) {
+            throw new NexoSsoException('logout_token without the back-channel logout event.');
+        }
+
+        if (array_key_exists('nonce', $claims)) {
+            throw new NexoSsoException('logout_token must not carry a nonce.');
+        }
+
+        $sid = $claims['sid'] ?? null;
+        $sub = $claims['sub'] ?? null;
+        if (! (is_string($sid) && $sid !== '') && ! (is_string($sub) && $sub !== '')) {
+            throw new NexoSsoException('logout_token without sid or sub.');
+        }
+
+        $jti = $claims['jti'] ?? null;
+        if (! is_string($jti) || $jti === '') {
+            throw new NexoSsoException('logout_token without jti.');
+        }
+
+        // Last, so a token that fails any other check doesn't burn its jti.
+        if (! Cache::add('nexo-sso.logout-jti.'.hash('sha256', $jti), true, self::LOGOUT_TOKEN_JTI_TTL)) {
+            throw new NexoSsoException('logout_token replayed (jti already seen).');
         }
 
         return $claims;
@@ -182,6 +268,58 @@ final class NexoSsoService
             ->get($this->discovery()['userinfo_endpoint'])
             ->throw()
             ->json();
+    }
+
+    /**
+     * Signature + time checks against the JWKS. The algorithm is pinned to RS256
+     * by the key (firebase/php-jwt binds header `alg` to the key's algorithm):
+     * alg=none and RS/HS confusion both fail here. "Now" is the app clock, so
+     * tests can travel in time.
+     *
+     * @return array<string, mixed>
+     */
+    private function verifiedClaims(string $jwt, int $leeway, string $what): array
+    {
+        $previousTimestamp = JWT::$timestamp;
+        $previousLeeway = JWT::$leeway;
+
+        try {
+            JWT::$timestamp = now()->getTimestamp();
+            JWT::$leeway = $leeway;
+
+            $jwks = $this->jwks();
+            $header = json_decode(JWT::urlsafeB64Decode(explode('.', $jwt)[0]), true) ?: [];
+
+            // Nexo ID's bridge signs without a kid header; with a single-key
+            // JWKS that's unambiguous, so use the key directly. With a kid (or
+            // multiple keys) defer to the keyset lookup.
+            $decoded = empty($header['kid']) && count($jwks['keys'] ?? []) === 1
+                ? JWT::decode($jwt, JWK::parseKey($jwks['keys'][0], 'RS256'))
+                : JWT::decode($jwt, JWK::parseKeySet($jwks, 'RS256'));
+        } catch (Throwable $e) {
+            throw new NexoSsoException($what.' verification failed: '.$e->getMessage(), previous: $e);
+        } finally {
+            JWT::$timestamp = $previousTimestamp;
+            JWT::$leeway = $previousLeeway;
+        }
+
+        /** @var array<string, mixed> $claims */
+        $claims = json_decode((string) json_encode($decoded), true);
+
+        return $claims;
+    }
+
+    /** @param  array<string, mixed>  $claims */
+    private function assertIssuerAndAudience(array $claims, string $what): void
+    {
+        if (($claims['iss'] ?? null) !== config('nexo-sso.issuer')) {
+            throw new NexoSsoException($what.' issuer mismatch.');
+        }
+
+        $audience = (array) ($claims['aud'] ?? []);
+        if (! in_array(config('nexo-sso.client_id'), $audience, true)) {
+            throw new NexoSsoException($what.' audience mismatch.');
+        }
     }
 
     /** @return array<string, mixed> */

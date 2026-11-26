@@ -43,9 +43,11 @@
     "es · en · pt — light and dark": "es · en · pt — claro y oscuro",
     "Exclude bots": "Excluir bots",
     "For security reasons your session expired. Reload the page and try again.": "Por seguridad, tu sesión expiró. Recarga la página e inténtalo de nuevo.",
+    "For your security, we also closed your session here. Sign in again to continue.": "Por seguridad, también cerramos tu sesión aquí. Vuelve a entrar para continuar.",
     "Forgot your password?": "¿Olvidaste tu contraseña?",
     "Frequent questions": "Preguntas frecuentes",
     "From now on you can sign in here with your Nexo ID. Your password keeps working — nothing else changed.": "Desde ahora puedes entrar aquí con tu Nexo ID. Tu contraseña sigue funcionando: no cambió nada más.",
+    "Go to the home page": "Ir a la portada",
     "How it works": "Cómo funciona",
     "If it was not you, reset it right now — whoever did it is signed in:": "Si no fuiste tú, restablécela ahora mismo: quien la cambió está dentro de tu cuenta.",
     "If that email has an account, we sent it a link.": "Si ese correo tiene una cuenta, le enviamos un enlace.",
@@ -87,6 +89,7 @@
     "Shorten a link": "Acortar un enlace",
     "Shorten links with cookieless metrics.": "Acorta enlaces con métricas sin cookies.",
     "Sign in": "Iniciar sesión",
+    "Sign in again": "Volver a entrar",
     "Sign in to your account": "Inicia sesión en tu cuenta",
     "Sign out": "Cerrar sesión",
     "Sign-in with Nexo ID failed. Please try again.": "El inicio de sesión con Nexo ID falló. Inténtalo de nuevo.",
@@ -121,8 +124,11 @@
     "You asked to reset your password.": "Pediste restablecer tu contraseña.",
     "You asked to reset your password. The link expires in :minutes minutes.": "Pediste restablecer tu contraseña. El enlace vence en :minutes minutos.",
     "You do not have permission to view this page.": "No tienes permiso para ver esta página.",
+    "You signed out of all of Nexo": "Cerraste sesión en todo Nexo",
     "Your email is verified.": "Tu correo quedó verificado.",
     "Your links": "Tus enlaces",
+    "Your Nexo ID session ended": "Tu sesión de Nexo ID terminó",
     "Your own domain, your own numbers — no tracking anyone.": "Tu propio dominio, tus propios números — sin rastrear a nadie.",
-    "Your password changed": "Tu contraseña cambió"
+    "Your password changed": "Tu contraseña cambió",
+    "Your session ended in Nexo ID and in every Nexo tool on this device.": "Se cerró tu sesión en Nexo ID y en todas las herramientas de Nexo de este dispositivo."
 }

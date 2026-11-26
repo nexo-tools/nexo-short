@@ -19,7 +19,7 @@ it('sends no-store on every response to a signed-in request', function () {
 
 it('sends no-store on the auth screens and the /auth/nexo endpoints', function (string $path) {
     expect((string) $this->get(panelUrl($path))->headers->get('Cache-Control'))->toContain('no-store');
-})->with(['login', 'auth/nexo/redirect']);
+})->with(['login', 'auth/nexo/signed-out', 'auth/nexo/enter']);
 
 it('keeps the response that signs out no-store too', function () {
     $user = User::factory()->create();

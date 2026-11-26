@@ -1,16 +1,22 @@
 <?php
 
 // Shared support for the NexoSso suite: a throwaway RSA keypair, a fake OIDC
-// provider (discovery/JWKS/token) and an id_token signer. require_once'd by
-// each test file — functions are guarded for repeat inclusion.
+// provider (discovery/JWKS/token), id_token and logout_token signers and
+// pending-flow helpers. require_once'd by each test file — functions are
+// guarded for repeat inclusion. Times come from now(), so travel() works.
 
+use App\Models\User;
+use App\Services\NexoSso\NexoSsoFlows;
+use App\Services\NexoSso\NexoSsoService;
 use Firebase\JWT\JWT;
 use Illuminate\Foundation\Testing\TestCase;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 
 if (! function_exists('nexoSsoKeypair')) {
-    /** @return array{private: string, jwk: array<string, string>} */
+    /** @return array{private: string, public: string, jwk: array<string, string>} */
     function nexoSsoKeypair(): array
     {
         static $pair = null;
@@ -26,6 +32,9 @@ if (! function_exists('nexoSsoKeypair')) {
 
         return $pair = [
             'private' => $privatePem,
+            // The PEM of the PUBLIC key — used by the RS/HS confusion test, which
+            // signs an HS256 token with this public material as the HMAC secret.
+            'public' => $details['key'],
             'jwk' => [
                 'kty' => 'RSA',
                 'alg' => 'RS256',
@@ -39,58 +48,127 @@ if (! function_exists('nexoSsoKeypair')) {
 }
 
 if (! function_exists('nexoSsoNonce')) {
-    /** The nonce the callback helper plants in the session and the default token echoes. */
+    /** The nonce the flow helpers plant and the default id_token echoes. */
     function nexoSsoNonce(): string
     {
         return str_repeat('n', 40);
     }
 }
 
-if (! function_exists('nexoSsoIdToken')) {
-    /** Signed id_token with sane defaults; override any claim (null removes it). */
-    function nexoSsoIdToken(array $overrides = [], ?string $signWithPem = null): string
+if (! function_exists('nexoSsoState')) {
+    /** The state the flow helpers plant and the callback helpers send back. */
+    function nexoSsoState(): string
     {
+        return str_repeat('s', 40);
+    }
+}
+
+if (! function_exists('nexoSsoClaims')) {
+    /**
+     * The default id_token claim set; override any claim (null removes it).
+     *
+     * @return array<string, mixed>
+     */
+    function nexoSsoClaims(array $overrides = []): array
+    {
+        $now = now()->getTimestamp();
+
         $claims = array_merge([
             'iss' => config('nexo-sso.issuer'),
             'aud' => config('nexo-sso.client_id'),
             'sub' => 'user-uuid-0001',
-            'exp' => time() + 300,
-            'iat' => time(),
-            // Echoes the nonce the callback helper plants in the session, so the
-            // default id_token passes the nonce check. (AC-NONCE-1)
+            'sid' => 'nexo-sid-0001',
+            'exp' => $now + 300,
+            'iat' => $now,
+            // Echoes the nonce the flow helpers plant, so the default id_token
+            // passes the nonce check. (AC-NONCE-1)
             'nonce' => nexoSsoNonce(),
             'email' => 'user@example.com',
             'email_verified' => true,
             'name' => 'Test User',
         ], $overrides);
-        $claims = array_filter($claims, fn ($value) => $value !== null);
 
-        return JWT::encode($claims, $signWithPem ?? nexoSsoKeypair()['private'], 'RS256', 'nexo-test-key');
+        return array_filter($claims, fn ($value) => $value !== null);
+    }
+}
+
+if (! function_exists('nexoSsoIdToken')) {
+    /**
+     * Signed id_token with sane defaults; override any claim (null removes it).
+     * Pass $kid=null to emit a token with NO `kid` header — the real Nexo ID
+     * production path (its bridge signs kid-less), which the kid-less single-key
+     * branch of NexoSsoService::validateIdToken must handle.
+     */
+    function nexoSsoIdToken(array $overrides = [], ?string $signWithPem = null, ?string $kid = 'nexo-test-key'): string
+    {
+        return JWT::encode(nexoSsoClaims($overrides), $signWithPem ?? nexoSsoKeypair()['private'], 'RS256', $kid);
+    }
+}
+
+if (! function_exists('nexoSsoLogoutToken')) {
+    /**
+     * Signed back-channel logout_token (OIDC Back-Channel Logout 1.0) with the
+     * claims the contract fixes: iss, aud, iat, exp=iat+120, a fresh jti, sub,
+     * sid and the back-channel event — no nonce. Override any claim (null
+     * removes it); same key/kid as the id_token.
+     */
+    function nexoSsoLogoutToken(array $overrides = [], ?string $signWithPem = null, ?string $kid = 'nexo-test-key'): string
+    {
+        $now = now()->getTimestamp();
+
+        $claims = array_filter(array_merge([
+            'iss' => config('nexo-sso.issuer'),
+            'aud' => config('nexo-sso.client_id'),
+            'iat' => $now,
+            'exp' => $now + 120,
+            'jti' => (string) Str::uuid(),
+            'sub' => 'user-uuid-0001',
+            'sid' => 'nexo-sid-0001',
+            'events' => [NexoSsoService::BACKCHANNEL_EVENT => new stdClass],
+        ], $overrides), fn ($value) => $value !== null);
+
+        return JWT::encode($claims, $signWithPem ?? nexoSsoKeypair()['private'], 'RS256', $kid, ['typ' => 'logout+jwt']);
+    }
+}
+
+if (! function_exists('nexoSsoUnsignedToken')) {
+    /**
+     * A forged `alg=none` id_token (header alg=none, empty signature) — the
+     * classic algorithm-stripping attack. Must be rejected: no session may be
+     * created from an unsigned token.
+     */
+    function nexoSsoUnsignedToken(array $overrides = []): string
+    {
+        $b64url = fn (string $raw): string => rtrim(strtr(base64_encode($raw), '+/', '-_'), '=');
+        $header = $b64url((string) json_encode(['typ' => 'JWT', 'alg' => 'none']));
+        $payload = $b64url((string) json_encode(nexoSsoClaims($overrides)));
+
+        return $header.'.'.$payload.'.';
     }
 }
 
 if (! function_exists('nexoSsoFakeProvider')) {
     /**
-     * Fakes discovery + JWKS + token endpoints. Pass the token response body and,
-     * to simulate a failing exchange, a non-2xx $tokenStatus (e.g. 400/500) so the
-     * service's ->throw() surfaces a Throwable. Set $advertiseEndSession=false to
-     * model a provider that publishes no end_session_endpoint (RP-logout absent).
+     * Fakes discovery + JWKS + token endpoints. Pass the token response body
+     * and, to simulate a failing exchange, a non-2xx $tokenStatus (e.g. 400/500)
+     * so the service's ->throw() surfaces a Throwable. $discoveryOverrides
+     * merges into (and can drop, via a null value) discovery keys — e.g.
+     * ['end_session_endpoint' => null] models a provider that advertises no
+     * RP-initiated logout.
      */
-    function nexoSsoFakeProvider(?array $tokenResponse = null, int $tokenStatus = 200, bool $advertiseEndSession = true): void
+    function nexoSsoFakeProvider(?array $tokenResponse = null, array $discoveryOverrides = [], int $tokenStatus = 200): void
     {
         $issuer = config('nexo-sso.issuer');
         $tokenResponse ??= ['access_token' => 'fake-access-token', 'token_type' => 'Bearer', 'id_token' => nexoSsoIdToken()];
 
-        $discovery = [
+        $discovery = array_filter(array_merge([
             'issuer' => $issuer,
             'authorization_endpoint' => $issuer.'/oauth/authorize',
             'token_endpoint' => $issuer.'/oauth/token',
             'userinfo_endpoint' => $issuer.'/oauth/userinfo',
             'jwks_uri' => $issuer.'/oauth/jwks',
-        ];
-        if ($advertiseEndSession) {
-            $discovery['end_session_endpoint'] = $issuer.'/oauth/logout';
-        }
+            'end_session_endpoint' => $issuer.'/oauth/logout',
+        ], $discoveryOverrides), fn ($value): bool => $value !== null);
 
         Http::fake([
             $issuer.'/.well-known/openid-configuration' => Http::response($discovery),
@@ -100,26 +178,106 @@ if (! function_exists('nexoSsoFakeProvider')) {
     }
 }
 
-if (! function_exists('nexoSsoCallback')) {
-    /** Drives the callback with a consistent state/verifier session, as if the provider redirected back. */
-    function nexoSsoCallback(TestCase $test, string $code = 'auth-code'): TestResponse
+if (! function_exists('nexoSsoFlowSession')) {
+    /**
+     * Session data for a pending guest flow (interactive or silent) answered by
+     * nexoSsoState(), as NexoSsoFlows stores it. Merge into withSession().
+     *
+     * @return array<string, mixed>
+     */
+    function nexoSsoFlowSession(string $mode = NexoSsoFlows::INTERACTIVE, ?string $return = null): array
     {
-        return $test
-            ->withSession([
-                'nexo_sso.state' => str_repeat('s', 40),
-                'nexo_sso.verifier' => str_repeat('v', 64),
-                'nexo_sso.nonce' => nexoSsoNonce(),
-            ])
-            ->get(route('nexo-sso.callback', ['code' => $code, 'state' => str_repeat('s', 40)]));
+        return ['nexo_sso.flows' => [hash('sha256', nexoSsoState()) => [
+            'mode' => $mode,
+            'verifier' => str_repeat('v', 64),
+            'nonce' => nexoSsoNonce(),
+            'return' => $return,
+            'created_at' => now()->getTimestamp(),
+        ]]];
     }
 }
 
-if (! function_exists('nexoSsoDeniedCallback')) {
-    /** Drives the callback as if the user denied consent: the provider returns error + state, no code. */
-    function nexoSsoDeniedCallback(TestCase $test, string $error = 'access_denied'): TestResponse
+if (! function_exists('nexoSsoStoredFlow')) {
+    /**
+     * The guest flow the app stored for $state (from an authorize redirect's
+     * query), or null.
+     *
+     * @return array<string, mixed>|null
+     */
+    function nexoSsoStoredFlow(string $state): ?array
+    {
+        return session('nexo_sso.flows', [])[hash('sha256', $state)] ?? null;
+    }
+}
+
+if (! function_exists('nexoSsoAuthorizeQuery')) {
+    /**
+     * The query of an authorize redirect.
+     *
+     * @return array<string, string>
+     */
+    function nexoSsoAuthorizeQuery(TestResponse $response): array
+    {
+        parse_str((string) parse_url((string) $response->headers->get('Location'), PHP_URL_QUERY), $query);
+
+        return $query;
+    }
+}
+
+if (! function_exists('nexoSsoRecheckFlow')) {
+    /** A pending re-validation flow of $user answered by $state, as NexoSsoFlows stores it. */
+    function nexoSsoRecheckFlow(User $user, string $return = '/', ?string $state = null): void
+    {
+        Cache::put('nexo-sso.flow.'.hash('sha256', $state ?? nexoSsoState()), [
+            'mode' => NexoSsoFlows::RECHECK,
+            'verifier' => str_repeat('v', 64),
+            'nonce' => nexoSsoNonce(),
+            'return' => $return,
+            'created_at' => now()->getTimestamp(),
+            'user' => (string) $user->getAuthIdentifier(),
+        ], 600);
+    }
+}
+
+if (! function_exists('nexoSsoCallback')) {
+    /** Drives the callback for a pending flow of $mode, as if the provider redirected back with a code. */
+    function nexoSsoCallback(TestCase $test, string $code = 'auth-code', string $mode = NexoSsoFlows::INTERACTIVE, ?string $return = null): TestResponse
     {
         return $test
-            ->withSession(['nexo_sso.state' => str_repeat('s', 40), 'nexo_sso.verifier' => str_repeat('v', 64)])
-            ->get(route('nexo-sso.callback', ['error' => $error, 'state' => str_repeat('s', 40)]));
+            ->withSession(nexoSsoFlowSession($mode, $return))
+            ->get(route('nexo-sso.callback', ['code' => $code, 'state' => nexoSsoState()]));
+    }
+}
+
+if (! function_exists('nexoSsoErrorCallback')) {
+    /** Drives the callback as if the provider answered a pending flow with an OIDC error (no code). */
+    function nexoSsoErrorCallback(TestCase $test, string $error = 'access_denied', string $mode = NexoSsoFlows::INTERACTIVE, ?string $return = null): TestResponse
+    {
+        return $test
+            ->withSession(nexoSsoFlowSession($mode, $return))
+            ->get(route('nexo-sso.callback', ['error' => $error, 'state' => nexoSsoState()]));
+    }
+}
+
+if (! function_exists('nexoSsoSignedIn')) {
+    /**
+     * A user signed in through Nexo ID with v2 session keys. $checkedAgo: seconds
+     * since the last re-validation (null = no checked_at at all).
+     *
+     * @return array<string, mixed> session data for withSession()
+     */
+    function nexoSsoSignedIn(TestCase $test, User $user, ?int $checkedAgo = 0, array $extra = []): array
+    {
+        $user->forceFill(['nexo_id_sub' => 'user-uuid-0001'])->save();
+        $test->actingAs($user);
+        $now = now()->getTimestamp();
+
+        return array_filter(array_merge([
+            'nexo_sso.sub' => 'user-uuid-0001',
+            'nexo_sso.sid' => 'nexo-sid-0001',
+            'nexo_sso.id_token' => 'previous-id-token',
+            'nexo_sso.authenticated_at' => $now - 3600,
+            'nexo_sso.checked_at' => $checkedAgo === null ? null : $now - $checkedAgo,
+        ], $extra), fn ($value) => $value !== null);
     }
 }

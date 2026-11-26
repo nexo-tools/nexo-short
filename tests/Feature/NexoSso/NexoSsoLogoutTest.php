@@ -6,7 +6,10 @@
 // client's registered URIs (see the Nexo ID end_session controller) — so the
 // client just needs to send a well-formed request and degrade safely.
 
+use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Http;
 
 require_once __DIR__.'/NexoSsoTestSupport.php';
 
@@ -47,13 +50,33 @@ test('AC-LOGOUT-1: logout ends the tool session and redirects to end_session wit
         ->and($query['post_logout_redirect_uri'])->toBe('https://client.test/after-logout');
 
     $this->assertGuest(); // the local session is gone regardless of the provider round-trip
+    expect(session('nexo_sso.id_token'))->toBeNull();
+});
+
+test('AC-LOGOUT-2: by default Nexo ID returns the browser to <APP_URL>/auth/nexo/signed-out', function (): void {
+    config(['nexo-sso.post_logout_redirect_uri' => '', 'app.url' => 'https://tool.test']);
+    nexoSsoFakeProvider();
+
+    $response = $this->actingAs(User::factory()->create())->post(route('nexo-sso.logout'));
+
+    parse_str((string) parse_url((string) $response->headers->get('Location'), PHP_URL_QUERY), $query);
+    expect($query['post_logout_redirect_uri'])->toBe('https://tool.test/auth/nexo/signed-out');
 });
 
 test('AC-LOGOUT-1: with no end_session_endpoint advertised, logout stays local (no open redirect)', function (): void {
-    nexoSsoFakeProvider(null, 200, false); // provider advertises no end_session_endpoint
+    nexoSsoFakeProvider(null, ['end_session_endpoint' => null]);
     nexoSsoCallback($this);
     $this->assertAuthenticated();
 
     $this->post(route('nexo-sso.logout'))->assertRedirect(route('login'));
+    $this->assertGuest();
+});
+
+test('AC-LOGOUT-1: with the provider unreachable, the local logout still happens', function (): void {
+    Http::fake(fn () => throw new ConnectionException('provider down'));
+
+    $this->actingAs(User::factory()->create())
+        ->post(route('nexo-sso.logout'))
+        ->assertRedirect(route('login'));
     $this->assertGuest();
 });

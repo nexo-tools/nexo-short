@@ -19,11 +19,11 @@ beforeEach(function (): void {
 });
 
 test('AC-DEGRADE-1: with the provider unreachable, active sessions keep working', function (): void {
-    Route::middleware(['web', 'auth'])->get('/nexo-sso-probe', fn () => 'ok');
+    Route::middleware(['web', 'auth'])->get('/nexo-sso/probe', fn () => 'ok');
     Http::fake(fn () => throw new ConnectionException('provider down'));
 
     $this->actingAs(User::factory()->create())
-        ->get('/nexo-sso-probe')
+        ->get('/nexo-sso/probe')
         ->assertOk();
 });
 
@@ -48,7 +48,7 @@ test('AC-DEGRADE-2: a provider that dies mid-flow aborts the callback with a saf
 test('AC-DEGRADE-2: a token endpoint returning a non-2xx status aborts the callback with a safe error, no session', function (int $status): void {
     // Provider reachable but the code exchange fails; ->throw() surfaces a
     // Throwable, which the controller catches into a safe login redirect.
-    nexoSsoFakeProvider(['error' => 'invalid_grant'], $status);
+    nexoSsoFakeProvider(['error' => 'invalid_grant'], [], $status);
 
     nexoSsoCallback($this)
         ->assertRedirect(route('login'))

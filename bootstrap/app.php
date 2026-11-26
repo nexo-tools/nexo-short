@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Middleware\NexoSsoSessionGuard;
 use App\Http\Middleware\NexoSsoSilentLogin;
 use App\Http\Middleware\SecurityHeaders;
 use App\Http\Middleware\SetLocale;
@@ -48,8 +49,12 @@ return Application::configure(basePath: dirname(__DIR__))
         // session, so it is aliased and applied to panel routes only.
         $middleware->web(append: [
             SecurityHeaders::class,
-            // Silent SSO trigger (prompt=none) — pass-through unless NEXO_SSO_ENABLED.
-            // Panel host only by construction: the short host never uses the web group.
+            // Nexo ID controls the session (nexo-sso-client v2): back-channel
+            // revocations and the periodic prompt=none re-validation. Then the
+            // silent SSO trigger for guests. Both pass-through unless
+            // NEXO_SSO_ENABLED; panel host only by construction (the short host
+            // never uses the web group).
+            NexoSsoSessionGuard::class,
             NexoSsoSilentLogin::class,
         ]);
 
