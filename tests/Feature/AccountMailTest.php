@@ -94,7 +94,7 @@ it('AC-MAIL-5: «Link my account» (maybe with another email) tells the owner to
 
     $html = (new NexoIdLinked($user, NexoSsoUserResolver::EXPLICIT))->render();
     expect($html)->toContain(e(__('If you did not do this, change your password and write to us: someone who knew your password signed in here and linked the account.')))
-        ->not->toContain(e(__('If you did not do this, change your password and write to us: your email address was verified by the identity provider, so someone with access to it linked the account.')));
+        ->not->toContain(e(__('If you did not do this, change your password and write to us: Nexo ID confirmed that this email address is yours, so someone with access to it linked the account.')));
 });
 
 it('AC-MAIL-5: in transition and sso the mail never says the password keeps working (a linked account signs in with Nexo ID only)', function (string $mode, string $how) {
@@ -108,10 +108,25 @@ it('AC-MAIL-5: in transition and sso the mail never says the password keeps work
         ->not->toContain(e(__('change your password')))
         ->toContain(e($how === NexoSsoUserResolver::EXPLICIT
             ? __('If you did not do this, write to us: someone who knew your password signed in here and linked the account.')
-            : __('If you did not do this, write to us: your email address was verified by the identity provider, so someone with access to it linked the account.')));
+            : __('If you did not do this, write to us: Nexo ID confirmed that this email address is yours, so someone with access to it linked the account.')));
 })->with([
     'transition, explicit' => ['transition', NexoSsoUserResolver::EXPLICIT],
     'sso, by email' => ['sso', NexoSsoUserResolver::BY_EMAIL],
+]);
+
+it('AC-MAIL-5: the by-email line says Nexo ID confirmed the address, with no «identity provider» jargon', function (string $mode, string $locale, string $expected) {
+    config(['nexo-sso.enabled' => true, 'nexo-sso.auth_mode' => $mode, 'nexo-sso.transition_until' => now()->addMonth()->format('Y-m-d')]);
+    $user = User::factory()->create(['email' => 'ana@example.com']);
+
+    $html = html_entity_decode((new NexoIdLinked($user, NexoSsoUserResolver::BY_EMAIL))->locale($locale)->render());
+
+    expect($html)->toContain($expected)
+        ->not->toMatch('/identity provider|proveedor de identidad|provedor de identidade/i');
+})->with([
+    'sso, es' => ['sso', 'es', 'Nexo ID confirmó que ese correo es tuyo'],
+    'local, es' => ['local', 'es', 'cambia tu contraseña y escríbenos: Nexo ID confirmó que ese correo es tuyo'],
+    'transition, en' => ['transition', 'en', 'Nexo ID confirmed that this email address is yours'],
+    'sso, pt' => ['sso', 'pt', 'o Nexo ID confirmou que esse e-mail é seu'],
 ]);
 
 it('AC-MAIL-6: a new local account gets the verification link without asking for it', function () {
