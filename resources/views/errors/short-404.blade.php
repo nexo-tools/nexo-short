@@ -20,7 +20,7 @@
 
     <h2>{{ __('What you can do') }}</h2>
     <ol class="steps" data-short-404-steps>
-        <li>{{ __('Check that it is written exactly as you received it: capital letters count.') }}</li>
+        <li>{{ __('Check that it is complete and written exactly as you received it.') }}</li>
         <li>{{ __('Ask whoever sent it to you for the link again.') }}</li>
         <li>{{ __('If it looks suspicious, let us know and we will review it.') }}</li>
     </ol>

@@ -20,7 +20,7 @@ it('H-07: tells whoever got a broken link what happened and what to do', functio
         ->toContain(__('This short link does not work'))
         ->toContain(e(__('It does not exist or it is no longer active: it may have been typed wrong, or whoever created it turned it off.')))
         ->toContain(__('What you can do'))
-        ->toContain(e(__('Check that it is written exactly as you received it: capital letters count.')))
+        ->toContain(e(__('Check that it is complete and written exactly as you received it.')))
         ->toContain(e(__('Ask whoever sent it to you for the link again.')))
         // The link itself, so the person can compare it with what they received.
         ->toContain(config('nexo.short_host').'/typo-link');
@@ -54,6 +54,11 @@ it('H-07: never pre-fills the report with something that cannot be a short link'
     // And a hostile ?slug= is capped and escaped, never echoed raw.
     $report = $this->get(shortUrl('/report?slug='.urlencode('"><script>alert(1)</script>'.str_repeat('x', 60))))->getContent();
     expect($report)->not->toContain('<script>alert(1)</script>');
+    // Capped at the 32 characters a short link can have (the field's maxlength).
+    preg_match('/name="slug" value="([^"]*)"/', $report, $value);
+    expect(mb_strlen(html_entity_decode($value[1] ?? '', ENT_QUOTES)))->toBe(32);
+    // And an array (?slug[]=) is not a link: the field opens empty, no 500.
+    $this->get(shortUrl('/report?slug[]=a'))->assertOk()->assertSee('name="slug" value=""', false);
 });
 
 it('H-07: speaks the visitor\'s language from Accept-Language, without a cookie', function (string $header, string $locale) {
@@ -125,4 +130,17 @@ it('titles the short host pages «Página — Nexo Short»', function () {
 
         expect(str_ends_with(html_entity_decode($m[1] ?? ''), ' — Nexo Short'))->toBeTrue("[{$path}] title is «".($m[1] ?? '').'».');
     }
+});
+
+// Review 2026-11-26: measured in WebKit at 390 px, the report's reason picker
+// was 23 px tall (Safari ignores min-height on a native select) and the
+// attribution link 15 px. Every control of the short host keeps a 44 px target.
+it('keeps the short host controls at 44 px, the reason picker included', function () {
+    $html = $this->get(shortUrl('/report'))->assertOk()->getContent();
+
+    preg_match('/<style>(.*?)<\/style>/s', $html, $css);
+    expect($css[1] ?? '')
+        ->toMatch('/\bselect \{[^}]*appearance: none/')
+        ->toMatch('/\.attribution a \{[^}]*min-height: 44px/')
+        ->toMatch('/input, textarea, select \{[^}]*min-height: 44px/');
 });

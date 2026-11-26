@@ -55,6 +55,15 @@
             min-height: 44px; padding: .6rem .7rem; border-radius: .5rem; border: 1px solid var(--line);
             background: var(--surface); color: var(--text); font-size: 1rem; font-family: inherit;
         }
+        /* Safari draws a native select at its own ~23px height and ignores
+           min-height: drawn by hand it keeps the 44px target, with a chevron
+           made of the theme's own colour (no image, no script). */
+        select {
+            -webkit-appearance: none; appearance: none; padding-right: 2.25rem;
+            background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+            background-position: right 1.1rem center, right .75rem center;
+            background-size: .35rem .35rem; background-repeat: no-repeat;
+        }
         button, .button {
             display: inline-flex; align-items: center; justify-content: center; min-height: 44px;
             padding: .65rem 1rem; border: 0; border-radius: .5rem; cursor: pointer; text-decoration: none;
@@ -77,7 +86,7 @@
         .pill-off { background: var(--bad-bg); color: var(--bad-fg); }
         .follow-up { margin-top: 1.5rem; }
         .attribution { font-size: .8rem; }
-        .attribution a { color: var(--muted); text-decoration: none; }
+        .attribution a { display: inline-flex; align-items: center; min-height: 44px; color: var(--muted); text-decoration: none; }
     </style>
 </head>
 <body @class(['centered' => $centered])>

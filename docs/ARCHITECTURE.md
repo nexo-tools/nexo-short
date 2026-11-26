@@ -8,8 +8,10 @@
 One Laravel 13 app serving **two hosts** (ADR-001/002), on the shared `dev-environment`
 MySQL locally (Sail 8.5, no local PHP). Tests run on SQLite `:memory:`.
 
-- **Short host** (`NEXO_SHORT_HOST`, e.g. `nxo.li`): redirects, branded 404, robots.txt only.
-  Cookieless, every response `noindex` + `no-store`.
+- **Short host** (`NEXO_SHORT_HOST`, e.g. `nxo.li`): redirects, the branded 404 for visitors,
+  a one-paragraph root that says what the domain is, the abuse report and robots.txt. Cookieless
+  (language from `?lang=` or `Accept-Language`, theme from the system), every response
+  `noindex` + `no-store`.
 - **Panel host** (`NEXO_PANEL_HOST`, e.g. `nexoshort.alvarocdev.com`): landing, standalone
   auth, panel. Full web stack (session, CSRF, locale).
 
@@ -25,17 +27,19 @@ runs the cookieless `short` middleware group); the panel answers every other hos
 | short | `GET /{slug}` | [RedirectController](../app/Http/Controllers/RedirectController.php) → 302 + `no-store`, unknown/inactive → 404 |
 | short | `GET /robots.txt` | [RobotsController](../app/Http/Controllers/RobotsController.php) → `Disallow: /` |
 | short | `GET/POST /report` | [ReportController](../app/Http/Controllers/ReportController.php) — public, no-auth, `throttle:report` |
-| short | `GET /` | branded 404 (nothing to redirect) |
+| short | `GET /` | `short.home`: what the domain is and a link to the panel host (H-nexoshort-12; it used to 404) |
 | panel | `GET /` | landing ([welcome.blade.php](../resources/views/welcome.blade.php)) |
 | panel | `GET/POST /login`, `/logout` | [AuthenticatedSessionController](../app/Http/Controllers/Auth/AuthenticatedSessionController.php) |
 | panel | `GET/POST /register` | [RegisteredUserController](../app/Http/Controllers/Auth/RegisteredUserController.php), gated by `EnsureRegistrationOpen` |
 | panel | `GET /panel` | [LinkController@index](../app/Http/Controllers/LinkController.php) |
 | panel | `POST /links`, `PATCH /links/{link}/deactivate` | LinkController@store / @deactivate |
 | panel | `POST /links` | LinkController@store — `throttle:link-creation` (per user + IP) |
+| panel | `GET /panel/stats` | LinkController@overview — every link of the person with its clicks («Estadísticas» in the header nav) |
 | panel | `GET /links/{link}/stats` | LinkController@stats (owner-only) |
 | panel | `GET /privacidad`, `GET /terminos` | [LegalController](../app/Http/Controllers/LegalController.php) — privacy (ADR-006) + terms of use (ADR-005 §8), content in `lang/<locale>/legal.php`. The old `/privacy` and `/terms` 301 here |
 | panel | `GET /auth/nexo/{redirect,silent,callback,enter,recheck,signed-out}`, `POST /auth/nexo/logout` | Nexo ID SSO (only when `NEXO_SSO_ENABLED`; [NexoSsoController](../app/Http/Controllers/Auth/NexoSsoController.php), nexo-sso-client v2) |
 | panel | `POST /auth/nexo/backchannel-logout` | Back-channel logout from Nexo ID — out of the `web` stack (no session, no CSRF, no cookies), `throttle:60,1` |
+| panel | any other `GET` | `Route::fallback` → the panel 404 inside `web` (it knows who is signed in). Never reached on the short host, whose catch-all answers first |
 
 ## Layers
 

@@ -37,9 +37,9 @@
         {{-- Bot filter --}}
         <p class="mt-5">
             @if ($excludeBots)
-                <a href="{{ route('links.stats', $link) }}" class="text-sm font-medium text-link hover:text-link-hover hover:underline">{{ __('Include bots') }}</a>
+                <a href="{{ route('links.stats', $link) }}" class="inline-flex min-h-11 items-center text-sm font-medium text-link hover:text-link-hover hover:underline">{{ __('Include bots') }}</a>
             @else
-                <a href="{{ route('links.stats', [$link, 'exclude_bots' => 1]) }}" class="text-sm font-medium text-link hover:text-link-hover hover:underline">{{ __('Exclude bots') }}</a>
+                <a href="{{ route('links.stats', [$link, 'exclude_bots' => 1]) }}" class="inline-flex min-h-11 items-center text-sm font-medium text-link hover:text-link-hover hover:underline">{{ __('Exclude bots') }}</a>
             @endif
         </p>
 

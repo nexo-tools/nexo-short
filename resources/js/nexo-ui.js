@@ -73,8 +73,11 @@ document.addEventListener('alpine:init', () => {
       window.removeEventListener('keydown', this.onWindowKeydown);
       window.removeEventListener('pagehide', this.onPageHide);
     },
+    // `$root`, never `$el`: called from the trigger's @click, `this.$el` is the
+    // trigger itself, so opening a menu found no items and focus stayed on the
+    // button (Enter opened it, Tab closed it again).
     trigger() {
-      return this.$refs.trigger || this.$el.querySelector('[aria-haspopup]');
+      return this.$refs.trigger || this.$root.querySelector('[aria-haspopup]');
     },
     toggle() {
       if (this.open) { this.close(); return; }
@@ -89,7 +92,7 @@ document.addEventListener('alpine:init', () => {
       if (restoreFocus) this.trigger()?.focus();
     },
     items() {
-      const root = this.modal ? (this.$refs.panel || this.$el) : this.$el;
+      const root = this.modal ? (this.$refs.panel || this.$root) : this.$root;
       const selector = this.modal
         ? 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
         : '[role="menuitem"]';

@@ -71,3 +71,21 @@ it('has no loose «Cerrar sesión» on the panel: only the account menu and the 
     $logout = NexoChrome::logoutUrl();
     expect(substr_count($html, 'action="'.$logout.'"'))->toBe(2);
 });
+
+// Review 2026-11-26: opening a menu (account, switcher, language) left the focus
+// on its button. `items()` ran from the trigger's @click, where Alpine's `$el`
+// is the trigger itself, so it found no [role=menuitem] and focused nothing:
+// Enter opened the menu and the next Tab closed it again. `$root` is the
+// component's element wherever the method is called from. (Template fix sent
+// for templates/nexo-ui/js/nexo-ui.js; verified in Chromium and WebKit.)
+it('opens a menu with the focus on its first item ($root, never the caller\'s $el)', function () {
+    $js = (string) file_get_contents(resource_path('js/nexo-ui.js'));
+    $menu = substr($js, (int) strpos($js, "Alpine.data('nexoMenu'"));
+
+    preg_match('/\n\s*items\(\) \{(.*?)\n\s*\},/s', $menu, $items);
+    preg_match('/\n\s*trigger\(\) \{(.*?)\n\s*\},/s', $menu, $trigger);
+
+    expect($items[1] ?? '')->toContain('this.$root')->not->toContain('this.$el');
+    expect($trigger[1] ?? '')->not->toContain('this.$el');
+    expect($menu)->toMatch('/toggle\(\) \{.*?this\.focusItem\(0\)/s');
+});

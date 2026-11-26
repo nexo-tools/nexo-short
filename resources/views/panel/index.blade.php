@@ -61,7 +61,7 @@
                            autocapitalize="off" spellcheck="false"
                            aria-describedby="custom_slug-help @error('custom_slug') custom_slug-error @enderror"
                            @error('custom_slug') aria-invalid="true" @enderror
-                           class="min-w-0 flex-1 bg-transparent px-3 py-2 text-ink placeholder:text-muted focus:outline-none">
+                           class="min-h-11 min-w-0 flex-1 bg-transparent px-3 py-2 text-ink placeholder:text-muted focus:outline-none">
                 </div>
                 <p id="custom_slug-help" class="mt-1 text-sm text-muted">{{ __('From 3 to 32 characters: letters, numbers, hyphens (-) and underscores (_). Leave it empty and we pick one for you.') }}</p>
                 @error('custom_slug')
@@ -103,7 +103,7 @@
                             <tr class="block px-4 py-3 sm:table-row sm:p-0">
                                 <td class="block sm:table-cell sm:whitespace-nowrap sm:px-4 sm:py-3">
                                     <div class="flex items-center gap-2">
-                                        <a href="{{ $shortUrl }}" rel="noopener" class="font-medium text-link hover:text-link-hover hover:underline">{{ config('nexo.short_host') }}/{{ $link->slug }}</a>
+                                        <a href="{{ $shortUrl }}" rel="noopener" class="inline-flex min-h-11 items-center font-medium text-link hover:text-link-hover hover:underline">{{ config('nexo.short_host') }}/{{ $link->slug }}</a>
                                         {{-- Silent copy: the label itself is the confirmation, so nothing
                                              pops up over the table on the action people repeat most. --}}
                                         <button type="button"
@@ -128,7 +128,7 @@
                                 </td>
                                 <td class="block pt-1 sm:table-cell sm:px-4 sm:py-3">
                                     <div class="flex items-center gap-3">
-                                        <a href="{{ route('links.stats', $link) }}" class="font-medium text-link hover:text-link-hover hover:underline">{{ __('Stats') }}</a>
+                                        <a href="{{ route('links.stats', $link) }}" class="inline-flex min-h-11 items-center font-medium text-link hover:text-link-hover hover:underline">{{ __('Stats') }}</a>
                                         @if ($link->is_active)
                                             <form method="POST" action="{{ route('links.deactivate', $link) }}">
                                                 @csrf
