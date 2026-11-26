@@ -30,6 +30,14 @@ return [
 
     'allow_registration' => env('NEXO_ALLOW_REGISTRATION', true),
 
+    // Shared chrome v2 (templates/nexo-ui, App\Support\NexoChrome): the route
+    // of this app's panel — where the wordmark goes with a session and what the
+    // account menu calls «Tus links cortos» (lang nexo.app.panel). D9: the
+    // route itself does not change.
+    'chrome' => [
+        'panel_route' => 'panel',
+    ],
+
     /*
     |--------------------------------------------------------------------------
     | Footer attribution (add-branding-footer standard, multi-instance)
@@ -175,16 +183,19 @@ return [
     |--------------------------------------------------------------------------
     |
     | Off by default so a standalone install phones nobody home. When enabled,
-    | resources/js/nexo-beacon.js sendBeacon()s an anonymous pageview to the
-    | Nexo Tools hub. Wired into the PANEL host only (partials/head → beacon);
-    | the isolated short host stays cookieless and never emits it.
+    | resources/js/nexo-beacon.js (templates/nexo-ui/beacon, identical in the 6
+    | apps) posts an anonymous pageview to the Nexo Tools hub: a text/plain
+    | fetch with no credentials, so no preflight and no cookie. Wired into the
+    | PANEL host only (partials/head → beacon); the isolated short host stays
+    | cookieless and never emits it. The origin is this app's registry key
+    | (nexo-ecosystem.current) unless NEXO_BEACON_ORIGIN overrides it.
     |
     */
 
     'beacon' => [
         'enabled' => (bool) env('NEXO_BEACON_ENABLED', false),
         'endpoint' => (string) env('NEXO_BEACON_ENDPOINT', 'https://nexotools.alvarocdev.com/beacon'),
-        'origin' => (string) env('NEXO_BEACON_ORIGIN', 'nexoshort'),
+        'origin' => env('NEXO_BEACON_ORIGIN'),
     ],
 
 ];

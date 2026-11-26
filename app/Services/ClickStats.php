@@ -4,6 +4,9 @@ namespace App\Services;
 
 use App\Models\Click;
 use App\Models\Link;
+use App\Models\User;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 /**
@@ -24,6 +27,48 @@ class ClickStats
             'by_device' => $this->countBy($link, $excludeBots, 'device'),
             'by_country' => $this->countBy($link, $excludeBots, 'country'),
             'by_referrer' => $this->countBy($link, $excludeBots, 'referrer_host'),
+        ];
+    }
+
+    /**
+     * Every link of a person with its clicks — all time and the last $days
+     * days — for the statistics overview (H-nexoshort-09: the numbers had no
+     * place of their own, only a link per row of the panel). Most-clicked
+     * first; a link nobody opened yet still shows, with zeros.
+     *
+     * @return array{total:int, recent:int, links:LengthAwarePaginator<int, Link>}
+     */
+    public function overviewForUser(User $user, bool $excludeBots = false, int $days = 30): array
+    {
+        $since = now()->subDays($days - 1)->startOfDay();
+        $bots = function (Builder $query) use ($excludeBots): void {
+            if ($excludeBots) {
+                $query->where('device', '!=', 'bot');
+            }
+        };
+
+        $links = $user->links()
+            ->withCount([
+                'clicks as clicks_total' => $bots,
+                'clicks as clicks_recent' => function (Builder $query) use ($bots, $since): void {
+                    $bots($query);
+                    $query->where('created_at', '>=', $since);
+                },
+            ])
+            ->orderByDesc('clicks_total')
+            ->latest()
+            ->paginate(25)
+            ->withQueryString();
+
+        $all = Click::query()->whereIn('link_id', $user->links()->select('id'));
+        if ($excludeBots) {
+            $all->where('device', '!=', 'bot');
+        }
+
+        return [
+            'total' => (clone $all)->count(),
+            'recent' => (clone $all)->where('created_at', '>=', $since)->count(),
+            'links' => $links,
         ];
     }
 

@@ -4,9 +4,9 @@ namespace App\Http\Controllers;
 
 use Illuminate\View\View;
 
-// Help center (nexo-ui). FAQ items are translatable: lang/<locale>/help.php holds
-// `faqs => [['q' => ..., 'a' => ...], ...]`. The contact target comes from config
-// (support URL, else a mailto: on the support email). Panel host only.
+// Help center. FAQ items are translatable: each tool defines its own list in
+// lang/<locale>/help.php as `faqs => [['q' => ..., 'a' => ...], ...]`. Contact
+// target comes from the tool (support email / form route).
 class HelpController extends Controller
 {
     public function __invoke(): View

@@ -9,15 +9,18 @@
     $dayKeys = array_keys($perDay);
     $firstDay = $dayKeys[0] ?? '';
     $lastDay = $dayKeys[count($dayKeys) - 1] ?? '';
+    $shortLink = config('nexo.short_host').'/'.$link->slug;
 @endphp
 
-<x-panel-layout :title="__('Statistics')">
-    <x-slot:actions>
-        <a href="{{ route('panel') }}" class="nexo-btn nexo-btn--ghost">{{ __('Back to links') }}</a>
-    </x-slot:actions>
-
+<x-panel-layout :title="__('Statistics of :link', ['link' => $shortLink])">
     <div class="mx-auto max-w-3xl px-4 py-10">
-        <h1 class="text-xl font-semibold text-ink">{{ config('nexo.short_host') }}/{{ $link->slug }}</h1>
+        {{-- The way back used to be a header button; the header is the shared
+             chrome now (its nav carries «Estadísticas»), so it lives here. --}}
+        <p>
+            <a href="{{ route('panel.stats') }}" class="inline-flex min-h-11 items-center text-sm font-medium text-link hover:text-link-hover hover:underline" data-short-back>{{ __('← All statistics') }}</a>
+        </p>
+        <h1 class="mt-2 text-xl font-semibold text-ink">{{ $shortLink }}</h1>
+        <p class="mt-1 break-all text-sm text-muted">{{ __('Opens :url', ['url' => $link->target_url]) }}</p>
 
         {{-- KPI tiles --}}
         <div class="mt-6 flex flex-wrap gap-4">

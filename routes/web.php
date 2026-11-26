@@ -81,6 +81,9 @@ Route::middleware('setlocale')->group(function () {
 
         // Panel: list / create / deactivate links over the LinkService (ADR-007).
         Route::get('panel', [LinkController::class, 'index'])->name('panel');
+        // The statistics of every link, reachable from the header nav
+        // (H-nexoshort-09); each row opens that link's own page.
+        Route::get('panel/stats', [LinkController::class, 'overview'])->name('panel.stats');
         Route::post('links', [LinkController::class, 'store'])->middleware('throttle:link-creation')->name('links.store');
         Route::patch('links/{link}/deactivate', [LinkController::class, 'deactivate'])->name('links.deactivate');
         Route::get('links/{link}/stats', [LinkController::class, 'stats'])->name('links.stats');
@@ -95,4 +98,15 @@ Route::middleware('setlocale')->group(function () {
 // back-channel endpoint has no web stack, so its locale cookie is never sent).
 Route::middleware('setlocale')->group(function () {
     require __DIR__.'/nexo-sso.php';
+
+    // Last route, on purpose (chrome v2). An unmatched URL used to 404 BEFORE
+    // the `web` group ran, so the error page had no session and showed a
+    // signed-in person a guest header (HeaderEverywhereTest). Inside `web` the
+    // 404 gets the session, the locale, the security headers and no-store like
+    // any other page; the sso-client never bounces it to Nexo ID (fallback
+    // routes are excluded from the silent attempt and the re-validation).
+    // Panel host only in practice: the short host's domain-scoped catch-all is
+    // registered first and answers every GET there, so this never paints the
+    // panel chrome on nxo.li (HostChromeIsolationTest).
+    Route::fallback(fn () => abort(404))->name('fallback');
 });

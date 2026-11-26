@@ -7,7 +7,7 @@
 
 @if (\App\Support\ShortHost::matches(request()))
     <x-short-error-layout :title="$title" :message="$message">
-        <a href="{{ '//'.config('nexo.panel_host') }}">{{ config('app.name') }}</a>
+        <a href="{{ '//'.config('nexo.panel_host') }}">{{ \App\Support\NexoChrome::brand() }}</a>
     </x-short-error-layout>
 @else
     <x-panel-layout :title="$title" :noindex="true">

@@ -47,6 +47,21 @@ class LinkController extends Controller
         return redirect()->route('panel');
     }
 
+    /** Statistics of every link of the person (H-nexoshort-09). */
+    public function overview(Request $request, ClickStats $stats): View
+    {
+        /** @var User $user */
+        $user = $request->user();
+
+        $excludeBots = $request->boolean('exclude_bots');
+
+        return view('panel.overview', [
+            'excludeBots' => $excludeBots,
+            'days' => 30,
+            'overview' => $stats->overviewForUser($user, $excludeBots),
+        ]);
+    }
+
     public function stats(Request $request, Link $link, ClickStats $stats): View
     {
         abort_unless($link->user_id === $request->user()?->id, 403);

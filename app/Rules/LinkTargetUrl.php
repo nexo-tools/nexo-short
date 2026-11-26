@@ -18,8 +18,10 @@ class LinkTargetUrl implements ValidationRule
 
     public function validate(string $attribute, mixed $value, Closure $fail): void
     {
+        // Messages are whole sentences through __() (the generator extracts them;
+        // `->translate()` on a literal stayed in English — H-nexoshort-08).
         if (! is_string($value)) {
-            $fail('The :attribute must be a valid URL.')->translate();
+            $fail(__('That does not look like a web address. Paste the full URL, for example https://example.com/page.'));
 
             return;
         }
@@ -27,13 +29,13 @@ class LinkTargetUrl implements ValidationRule
         $scheme = strtolower((string) parse_url($value, PHP_URL_SCHEME));
 
         if (! in_array($scheme, self::ALLOWED_SCHEMES, true)) {
-            $fail('The :attribute must start with http:// or https://.')->translate();
+            $fail(__('A short link can only open a web page: the address must start with http:// or https://.'));
 
             return;
         }
 
         if (filter_var($value, FILTER_VALIDATE_URL) === false) {
-            $fail('The :attribute must be a valid URL.')->translate();
+            $fail(__('That does not look like a web address. Paste the full URL, for example https://example.com/page.'));
         }
     }
 }

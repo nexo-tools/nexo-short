@@ -2,6 +2,8 @@
 
 use App\Models\Link;
 use App\Models\User;
+use Illuminate\Http\Request;
+use Symfony\Component\HttpKernel\Exception\MethodNotAllowedHttpException;
 
 // Guardian (critical, ADR-001): the Nexo chrome (header/app-switcher/footer),
 // the theme-init and the built frontend live ONLY on the panel host. The short
@@ -73,4 +75,49 @@ it('keeps the short-host CSP tighter than the panel (no eval, no inline-script h
     // Panel host: Alpine (unsafe-eval) + the hash-allow-listed theme-init.
     expect($panelCsp)->toContain('unsafe-eval')
         ->and($panelCsp)->toContain('sha256-');
+});
+
+it('keeps the short-host root free of panel chrome and cookieless', function () use ($chromeMarkers) {
+    $response = $this->get(shortUrl('/'))->assertOk();
+
+    foreach ($chromeMarkers as $marker) {
+        expect($response->getContent())->not->toContain($marker);
+    }
+    expect($response->headers->getCookies())->toBeEmpty();
+});
+
+// Chrome v2 adds `Route::fallback` as the last route so the panel's 404 runs
+// inside `web` and knows who is signed in. It must stay a PANEL-host route: on
+// the short host every GET is answered by the domain-scoped catch-all that is
+// registered first, so nxo.li never gets the panel chrome, a session cookie or
+// the panel 404 (and nothing there can trigger the SSO silent attempt).
+it('never lets a short-host request reach the panel fallback', function (string $method, string $path) {
+    $request = Request::create(shortUrl($path), $method);
+    try {
+        $route = app('router')->getRoutes()->match($request);
+        expect($route->isFallback)->toBeFalse("{$method} {$path} on the short host matched the panel fallback.");
+        expect($route->getDomain())->toBe(config('nexo.short_host'));
+    } catch (MethodNotAllowedHttpException) {
+        expect($method)->not->toBe('GET'); // non-GET verbs stay a bare 405 (AC-49)
+    }
+
+    // Production renders errors without the debug page (which would echo this
+    // test's own source, markers included).
+    config(['app.debug' => false]);
+    $response = $this->call($method, shortUrl($path));
+    expect($response->headers->getCookies())->toBeEmpty("{$method} {$path} set a cookie on the short host.");
+    expect($response->getContent())->not->toContain('data-nexo-header');
+})->with([
+    ['GET', '/a/b/c'],
+    ['GET', '/apple-touch-icon.png'],
+    ['GET', '/nexo-header-everywhere/x1'],
+    ['HEAD', '/x/y'],
+    ['POST', '/a/b'],
+]);
+
+it('serves the panel 404 through the fallback, with the chrome', function () {
+    $request = Request::create(panelUrl('/a/b/c'), 'GET');
+    expect(app('router')->getRoutes()->match($request)->getName())->toBe('fallback');
+
+    $this->get(panelUrl('/a/b/c'))->assertNotFound()->assertSee('data-nexo-header', false);
 });

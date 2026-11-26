@@ -1,19 +1,19 @@
 <?php
 
+use App\Http\Middleware\NexoNoStore;
 use App\Http\Middleware\NexoSsoSessionGuard;
 use App\Http\Middleware\NexoSsoSilentLogin;
 use App\Http\Middleware\SecurityHeaders;
 use App\Http\Middleware\SetLocale;
 use App\Http\Middleware\ShortHostHeaders;
-use App\Mail\OperatorAlert;
+use App\Http\Middleware\ShortHostLocale;
 use App\Services\NexoSso\NexoAuthMode;
 use App\Services\NexoSso\NexoSsoStaleLogout;
+use App\Support\OperatorAlerts;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Route;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
@@ -59,6 +59,11 @@ return Application::configure(basePath: dirname(__DIR__))
             // never uses the web group).
             NexoSsoSessionGuard::class,
             NexoSsoSilentLogin::class,
+            // no-store on everything with a session and on the auth screens, so
+            // the back button never shows a signed-out person a private page
+            // (templates/nexo-ui/middleware, identical in the 6 apps). The short
+            // host never runs the web group: its own stack is no-store already.
+            NexoNoStore::class,
         ]);
 
         // Where `auth` sends a guest. SSO-only (NEXO_AUTH_MODE=sso): a deep link
@@ -77,6 +82,9 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->group('short', [
             SecurityHeaders::class,
             ShortHostHeaders::class,
+            // The visitor's language from ?lang= or Accept-Language — never a
+            // cookie (H-nexoshort-07).
+            ShortHostLocale::class,
         ]);
 
         $middleware->alias([
@@ -117,28 +125,12 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withExceptions(function (Exceptions $exceptions): void {
         // Something broke and nobody is watching: this ecosystem has no error
         // tracker by design (a third party observing users contradicts the
-        // product), so the operator hears about a 500 by mail. Deduped by
-        // exception identity for 15 minutes — a loop must not flood an inbox
-        // until its owner stops reading it. See templates/nexo-ops/README.md.
-        $exceptions->report(function (Throwable $e): void {
-            // Off unless the operator turned it on — which is also what keeps
-            // a suite quiet, since the flag is false in the testing env.
-            if (! config('nexo.ops_mail', false)) {
-                return;
-            }
-
-            $recipient = (string) config('nexo.support_email');
-            if ($recipient === '') {
-                return;
-            }
-
-            $key = 'ops-mail:'.sha1($e::class.'|'.$e->getFile().'|'.$e->getLine());
-            if (! Cache::add($key, true, now()->addMinutes(15))) {
-                return;
-            }
-
-            Mail::to($recipient)->queue(OperatorAlert::fromThrowable($e, request()?->fullUrl()));
-        });
+        // product), so the operator hears about a 500 by mail — deduped by
+        // exception identity for 15 minutes, off unless NEXO_OPS_MAIL, and a
+        // queued job only once it gives up (never on an attempt that is going
+        // to be retried). The queue half is wired in ->booted() below. See
+        // templates/nexo-ops/README.md.
+        $exceptions->report(fn (Throwable $e) => OperatorAlerts::report($e));
         // «Cerrar sesión» from a page whose session expired (419): no "Page
         // expired" — Nexo ID's end_session without a hint, which asks before
         // ending anything (nexo-sso-client v2.1). Any other 419 is untouched.
@@ -146,4 +138,10 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request) => $request->is('api/*'),
         );
-    })->create();
+    })
+    // The other half of the operator alert: a queued job's attempts are
+    // remembered and its final failure is the one that mails. Registered here,
+    // not in the exception callback, so the listeners exist before the first
+    // job runs whether or not the handler has been resolved yet.
+    ->booted(fn (Application $app) => OperatorAlerts::listen($app['events']))
+    ->create();

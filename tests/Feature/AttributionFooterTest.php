@@ -14,14 +14,28 @@ it('AC-20: renders the attribution footer on the short host when enabled', funct
 
     $this->get(shortUrl('/report'))
         ->assertOk()
-        ->assertSee('Powered by alvarocdev.com')
+        ->assertSee('powered by alvarocdev.com')
         ->assertSee('https://alvarocdev.com', false);
+});
+
+it('AC-20: says «powered by» / «made with» in the visitor\'s language, the name intact', function () {
+    config([
+        'nexo.attribution.enabled' => true,
+        'nexo.attribution.text' => 'made with Nexo Short',
+    ]);
+
+    $this->get(shortUrl('/report'), ['Accept-Language' => 'es'])->assertSee('hecho con Nexo Short');
+    $this->get(shortUrl('/report'), ['Accept-Language' => 'pt-BR'])->assertSee(__('nexo.footer.made_with', ['name' => 'Nexo Short'], 'pt'));
+
+    // Any other phrase is shown as it is, never prefixed.
+    config(['nexo.attribution.text' => 'Un acortador de Ana']);
+    $this->get(shortUrl('/report'), ['Accept-Language' => 'en'])->assertSee('Un acortador de Ana');
 });
 
 it('AC-20: hides the attribution footer when disabled', function () {
     config(['nexo.attribution.enabled' => false]);
 
-    $this->get(shortUrl('/report'))->assertDontSee('Powered by alvarocdev.com');
+    $this->get(shortUrl('/report'))->assertDontSee('alvarocdev.com');
 });
 
 it('AC-20: falls back to the product, never the upstream author, when unconfigured', function () {

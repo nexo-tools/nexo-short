@@ -16,8 +16,10 @@ Route::get('/robots.txt', RobotsController::class);
 Route::get('/report', [ReportController::class, 'show'])->name('short.report');
 Route::post('/report', [ReportController::class, 'store'])->middleware('throttle:report');
 
-// The short host serves redirects only — its root has nothing to redirect.
-Route::get('/', fn () => abort(404));
+// The short host serves redirects only — its root has nothing to redirect, so
+// it says what the domain is and where short links are made (H-nexoshort-12;
+// it used to answer «Link not found»). Same cookieless, noindex, no-store shell.
+Route::get('/', fn () => response()->view('short.home'))->name('short.home');
 
 // Catch EVERYTHING else on the short host so nothing leaks to the panel web
 // routes (which carry sessions and are indexable). A real slug redirects; any

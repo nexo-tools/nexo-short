@@ -20,7 +20,9 @@ class NotFlaggedTargetUrl implements ValidationRule
         }
 
         if (! app(SafeBrowsing::class)->allows($value)) {
-            $fail('The :attribute was flagged as unsafe and cannot be shortened.')->translate();
+            // Self-contained and passed through __() so the generator extracts it:
+            // `->translate()` on a literal left it in English (H-nexoshort-08).
+            $fail(__('That page was flagged as unsafe, so it cannot be shortened.'));
         }
     }
 }

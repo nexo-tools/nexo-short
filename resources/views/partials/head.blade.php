@@ -6,9 +6,13 @@
      landing used to inline, which is exactly the per-page drift the component kills.
      Pages forward $title/$description/$noindex/$seo* through panel-layout — Blade
      component scope is isolated, so nothing reaches this partial by itself. --}}
+{{-- Tab titles (STANDARD «Títulos», PageTitleTest): the landing reads «Nexo Short
+     — <tagline>», every other page «<Página> — Nexo Short». The brand is the
+     registry name (NexoChrome::brand()), never APP_NAME. --}}
 <x-nexo-seo
-    :title="isset($title) ? $title.' — '.config('app.name') : config('app.name')"
+    :title="($home ?? false) ? \App\Support\NexoChrome::homeTitle($title ?? null) : \App\Support\NexoChrome::pageTitle($title ?? null)"
     :description="$description ?? __('Open source URL shortener: short links on your own domain, cookieless click metrics, privacy by design, self-hostable.')"
+    :site-name="\App\Support\NexoChrome::brand()"
     :image="$seoImage ?? '/og-image.png'"
     :type="$seoType ?? 'website'"
     :noindex="$noindex ?? false"

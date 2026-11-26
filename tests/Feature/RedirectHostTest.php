@@ -72,7 +72,7 @@ it('AC-3: unknown slug returns the branded 404', function () {
     $response = $this->get(shortUrl('/nope404'));
 
     $response->assertStatus(404);
-    $response->assertSee(__('Link not found'));
+    $response->assertSee(__('This short link does not work'));
     expect($response->headers->get('Cache-Control'))->toContain('no-store');
 });
 

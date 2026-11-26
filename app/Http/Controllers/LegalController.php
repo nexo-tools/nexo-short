@@ -1,14 +1,18 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Http\Controllers;
 
 use Illuminate\View\View;
 
 /**
- * Privacy and terms (nexo-ui static pages standard). Panel host only — the short
- * host serves redirects, so it never carries these. Content lives in
- * lang/{en,es,pt}/legal.php, the same pattern the help centre uses: whole
- * paragraphs do not belong in the string-by-string translation map.
+ * Privacy and terms. Content lives in lang/{es,en,pt}/legal.php — the same
+ * pattern the help centre uses, because whole paragraphs do not belong in the
+ * string-by-string translation map.
+ *
+ * The operator and contact of THIS instance come from config (env-backed) so a
+ * self-hoster does not ship the upstream author's details.
  */
 class LegalController extends Controller
 {

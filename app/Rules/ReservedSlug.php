@@ -18,13 +18,15 @@ class ReservedSlug implements ValidationRule
     public function validate(string $attribute, mixed $value, Closure $fail): void
     {
         if (! is_string($value) || preg_match(self::FORMAT, $value) !== 1) {
-            $fail('The :attribute may only contain letters, numbers, hyphens and underscores (3–32 characters).')->translate();
+            // Whole sentences through __() so the person reads them in their
+            // language, and never the word «slug» (glossary, H-nexoshort-08).
+            $fail(__('The end of the short link takes 3 to 32 characters: letters, numbers, hyphens (-) and underscores (_).'));
 
             return;
         }
 
         if (self::isReserved($value)) {
-            $fail('The :attribute ":input" is reserved.')->translate();
+            $fail(__('«:input» is reserved. Choose another ending.', ['input' => $value]));
         }
     }
 
