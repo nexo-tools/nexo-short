@@ -30,6 +30,32 @@ it('AC-18: sends a self-contained content-security-policy with no external hosts
         ->not->toContain('https://');
 });
 
+it('AC-18: connect-src follows the configured beacon endpoint, not a hard-coded hub', function () {
+    // A self-hosted (or local e2e) hub: the beacon posts to NEXO_BEACON_ENDPOINT, so
+    // that is the origin the browser must be allowed to reach — and only that one.
+    config(['nexo.beacon.endpoint' => 'http://nexotools.localhost:9080/beacon']);
+
+    $csp = (string) $this->get(panelUrl('/'))->headers->get('Content-Security-Policy');
+    preg_match('/connect-src ([^;]+)/', $csp, $m);
+
+    expect(trim($m[1] ?? ''))->toBe("'self' http://nexotools.localhost:9080");
+
+    // The isolated short host is never widened, whatever the endpoint.
+    $short = (string) $this->get(shortUrl('/'))->headers->get('Content-Security-Policy');
+    preg_match('/connect-src ([^;]+)/', $short, $s);
+
+    expect(trim($s[1] ?? ''))->toBe("'self'");
+});
+
+it('AC-18: connect-src stays self-only when the beacon endpoint is not an http(s) URL', function () {
+    config(['nexo.beacon.endpoint' => 'javascript:alert(1)']);
+
+    $csp = (string) $this->get(panelUrl('/'))->headers->get('Content-Security-Policy');
+    preg_match('/connect-src ([^;]+)/', $csp, $m);
+
+    expect(trim($m[1] ?? ''))->toBe("'self'");
+});
+
 it('AC-18: does not advertise HSTS over plain http', function () {
     $response = $this->get('http://localhost/');
 

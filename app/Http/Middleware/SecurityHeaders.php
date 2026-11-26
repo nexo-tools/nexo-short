@@ -91,10 +91,15 @@ class SecurityHeaders
         if (! ShortHost::matches($request)) {
             $script .= " 'unsafe-eval' 'sha256-QY4re+NFw+ChK0c8H/EaTpktoUisSWU0fL7V6J43umM='";
             // Panel host only: permit the Nexo Tools hub so the opt-in cookieless
-            // pageview beacon (navigator.sendBeacon) is not blocked. It only fires
-            // when NEXO_BEACON_ENABLED renders the beacon metas. The short host is
-            // never widened — it stays connect-src 'self'. Mirror in .htaccess.
-            $connect .= ' https://nexotools.alvarocdev.com';
+            // pageview beacon is not blocked. It only fires when
+            // NEXO_BEACON_ENABLED renders the beacon metas. The origin comes from
+            // NEXO_BEACON_ENDPOINT (the URL the beacon posts to), so a self-hosted
+            // or local hub is not blocked by a hard-coded production host. The
+            // short host is never widened — it stays connect-src 'self'. Mirror
+            // in .htaccess (the default endpoint is written there literally).
+            if (($hub = $this->beaconOrigin()) !== null) {
+                $connect .= " {$hub}";
+            }
         }
 
         // Allow the Vite dev server (and its websocket) while running HMR locally.
@@ -125,6 +130,19 @@ class SecurityHeaders
             "style-src {$style}",
             "connect-src {$connect}",
         ]);
+    }
+
+    /** scheme://host[:port] of the configured beacon endpoint, or null if it is not an http(s) URL. */
+    private function beaconOrigin(): ?string
+    {
+        $parts = parse_url((string) config('nexo.beacon.endpoint', ''));
+
+        if (! is_array($parts) || ! isset($parts['scheme'], $parts['host'])
+            || ! in_array(strtolower($parts['scheme']), ['http', 'https'], true)) {
+            return null;
+        }
+
+        return strtolower($parts['scheme']).'://'.$parts['host'].(isset($parts['port']) ? ':'.$parts['port'] : '');
     }
 
     private function viteDevServer(): ?string
