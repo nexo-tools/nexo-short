@@ -17,19 +17,24 @@
         'license' => 'https://opensource.org/licenses/MIT',
     ];
     $shortHost = config('nexo.short_host');
-    $canRegister = \App\Services\NexoSso\NexoAuthMode::allowsLocalRegistration() && config('nexo.allow_registration');
+    // «Crear cuenta» is NexoChrome::signUpUrl(), like the login card and the
+    // phone sheet (nexo-ui v2.2): the local sign-up in local mode (null when
+    // this instance closed it), and outside it Nexo ID's sign-up through
+    // /auth/nexo/enter?signup=1, which comes back here signed in.
+    $signUp = \App\Support\NexoChrome::signUpUrl();
+    $canRegister = $signUp !== null;
     // One verb, one destination: wherever this instance lets a person start.
-    // With registration closed there is no second button — a ghost "Sign in"
-    // pointing at the same page as the primary is just the CTA said twice.
-    // The doors go where the header's do (chrome v2, NexoChrome): SSO-only goes
-    // straight through Nexo ID and lands on the panel (0 clicks with a live
-    // session); never a hard-coded /login or /register the mode may close.
+    // With no sign-up there is no second button — a ghost "Sign in" pointing
+    // at the same page as the primary is just the CTA said twice. The doors go
+    // where the header's do (chrome v2, NexoChrome): SSO-only goes through
+    // Nexo ID and lands on the panel (0 clicks with a live session); never a
+    // hard-coded /login or /register the mode may close.
     // Signed in, the hero takes you to your short links instead of offering a
     // sign-in you already did (H-cruce-05).
     $signedIn = auth()->check();
     $panel = route('panel');
     $signIn = \App\Support\NexoChrome::signInUrl(route('panel', [], false)) ?? $panel;
-    $start = $signedIn ? $panel : ($canRegister ? (\App\Support\NexoChrome::signUpUrl() ?? $signIn) : $signIn);
+    $start = $signedIn ? $panel : ($signUp ?? $signIn);
     $startLabel = $signedIn ? __('Go to your short links') : __('Shorten a link');
 
     // The product in the order a person meets it. Every figure is a real

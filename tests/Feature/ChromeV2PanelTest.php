@@ -45,10 +45,17 @@ it('sends a guest of the landing through Nexo ID to the panel in sso mode', func
 
     $html = $this->get(panelUrl('/'))->assertOk()->getContent();
 
+    // nexo-ui v2.2: the hero's sign-up is NexoChrome::signUpUrl() — Nexo ID's
+    // sign-up through this tool, so the new account comes back to the panel —
+    // and the ghost «Sign in» goes through Nexo ID too. Never the issuer's
+    // /register written by hand, never the local /login or /register.
     preg_match('#<a class="nexo-btn nexo-btn--primary" href="([^"]+)" data-landing-cta>#', $html, $m);
-    expect(html_entity_decode($m[1] ?? ''))->toBe(route('nexo-sso.enter', ['to' => '/panel']));
+    expect(html_entity_decode($m[1] ?? ''))->toBe(route('nexo-sso.enter', ['to' => '/panel', 'signup' => 1]));
+    preg_match('#<a class="nexo-btn nexo-btn--ghost" href="([^"]+)">#', $html, $g);
+    expect(html_entity_decode($g[1] ?? ''))->toBe(route('nexo-sso.enter', ['to' => '/panel']));
     expect($html)->not->toContain('href="'.route('login').'"')
-        ->not->toContain('href="'.route('register').'"');
+        ->not->toContain('href="'.route('register').'"')
+        ->not->toContain('https://id.example.test/register');
 });
 
 it('offers no «Crear cuenta» when this instance closed its local sign-up', function () {

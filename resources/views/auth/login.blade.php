@@ -25,7 +25,10 @@
                  (nexo-sso-client v2.1); renders nothing otherwise. --}}
             <x-nexo-sso.link-notice class="mt-4" />
 
-            <x-nexo-sign-in-options class="mt-6">
+            {{-- «Ya tengo una cuenta con otro email» (transition): the person
+                 came to type a password, so the fold opens by itself
+                 (nexo-sso-client v2.2, nexo-ui password-open). --}}
+            <x-nexo-sign-in-options class="mt-6" :password-open="\App\Services\NexoSso\NexoSsoNewAccount::awaitsPasswordSignIn(request())">
                 <form method="POST" action="{{ route('login') }}" class="space-y-4" x-data="{ sending: false }" @submit="$nextTick(() => sending = true)">
                     @csrf
                     <div>
