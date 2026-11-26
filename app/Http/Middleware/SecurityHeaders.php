@@ -2,9 +2,11 @@
 
 namespace App\Http\Middleware;
 
+use App\Services\NexoSso\NexoSsoService;
 use App\Support\ShortHost;
 use Closure;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Symfony\Component\HttpFoundation\Response;
 
 class SecurityHeaders
@@ -18,13 +20,36 @@ class SecurityHeaders
      */
     public function handle(Request $request, Closure $next): Response
     {
+        $signedIn = $this->signedIn($request);
+
         $response = $next($request);
 
         foreach ($this->headers($request) as $name => $value) {
             $response->headers->set($name, $value);
         }
 
+        // Nothing behind a session may come back from the browser cache: after
+        // signing out, the back button would show the panel again. Same for the
+        // auth screens (a form with a CSRF token, an SSO hand-off). (§3, F3)
+        if ($signedIn || $this->signedIn($request) || $this->isAuthSurface($request)) {
+            $response->headers->set('Cache-Control', 'no-store, private');
+        }
+
         return $response;
+    }
+
+    private function signedIn(Request $request): bool
+    {
+        return $request->hasSession() && Auth::guard('web')->check();
+    }
+
+    /** The auth screens and every /auth/nexo/* endpoint. */
+    private function isAuthSurface(Request $request): bool
+    {
+        return $request->is(
+            'login', 'register', 'forgot-password', 'reset-password', 'reset-password/*',
+            'verify-email', 'verify-email/*', 'auth/nexo', 'auth/nexo/*',
+        );
     }
 
     /** @return array<string, string> */
@@ -79,10 +104,19 @@ class SecurityHeaders
             $connect .= " {$dev} ".preg_replace('#^http#', 'ws', $dev);
         }
 
+        // Forms hand the browser to Nexo ID when SSO is on: the central logout
+        // is a POST that redirects to its end_session, and Chrome applies
+        // form-action to every redirect after a submit. Only the issuer's
+        // origin is added, never a wildcard. Mirror in .htaccess.
+        $formAction = "'self'";
+        if (config('nexo-sso.enabled') && ($issuer = NexoSsoService::issuerOrigin()) !== null) {
+            $formAction .= ' '.$issuer;
+        }
+
         return implode('; ', [
             "default-src 'self'",
             "base-uri 'self'",
-            "form-action 'self'",
+            "form-action {$formAction}",
             "frame-ancestors 'none'",
             "object-src 'none'",
             "img-src 'self' data:",

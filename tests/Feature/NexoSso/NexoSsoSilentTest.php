@@ -6,6 +6,8 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Foundation\Testing\TestCase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\MessageBag;
+use Illuminate\Support\ViewErrorBag;
 
 require_once __DIR__.'/NexoSsoTestSupport.php';
 
@@ -199,4 +201,52 @@ test('AC-SILENT-5: logout marks the fresh session so silent SSO cannot immediate
     // The fresh (post-invalidate) session already carries the mark: the next
     // guest pageload serves plainly instead of silently re-authenticating.
     $response->assertSessionHas('nexo_sso.silent_attempted', true);
+});
+
+test('AC-SILENT-6: an intended destination already saved (the deep link auth stored) is kept, not replaced by this page', function (): void {
+    $response = nexoSsoWithSessionCookie($this)
+        ->withSession(['url.intended' => url('/deep/link?tab=2')])
+        ->get('/nexo-sso-tests/probe');
+
+    $response->assertRedirect(route('nexo-sso.silent'));
+    expect(session('url.intended'))->toBe(url('/deep/link?tab=2'));
+});
+
+test('AC-SILENT-6: the silent round trip then lands on that saved destination', function (): void {
+    nexoSsoFakeProvider();
+
+    $this->withSession([
+        'nexo_sso.state' => str_repeat('s', 40),
+        'nexo_sso.verifier' => str_repeat('v', 64),
+        'nexo_sso.nonce' => nexoSsoNonce(),
+        'nexo_sso.silent' => true,
+        'url.intended' => url('/deep/link'),
+    ])
+        ->get(route('nexo-sso.callback', ['code' => 'auth-code', 'state' => str_repeat('s', 40)]))
+        ->assertRedirect(url('/deep/link'));
+    $this->assertAuthenticated();
+});
+
+test('AC-SILENT-7: the auth screens never attempt (login, register, password.*, verification.*, auth/nexo/*)', function (string $name): void {
+    Route::middleware(['web', NexoSsoSilentLogin::class])
+        ->get('/nexo-sso-tests/auth-screen-'.str_replace('.', '-', $name), fn () => response('auth-screen-ok'))
+        ->name($name);
+    app('router')->getRoutes()->refreshNameLookups();
+
+    nexoSsoWithSessionCookie($this)->get('/nexo-sso-tests/auth-screen-'.str_replace('.', '-', $name))
+        ->assertOk()
+        ->assertSessionMissing('nexo_sso.silent_attempted');
+})->with(['login', 'register', 'password.request', 'password.reset', 'verification.notice', 'nexo-sso.signed-out']);
+
+test('AC-SILENT-8: a request carrying validation errors back to a form never attempts', function (): void {
+    nexoSsoWithSessionCookie($this)
+        ->withSession(['errors' => (new ViewErrorBag)->put('default', new MessageBag(['email' => 'wrong']))])
+        ->get('/nexo-sso-tests/probe')
+        ->assertOk()
+        ->assertSessionMissing('nexo_sso.silent_attempted');
+});
+
+test('AC-SILENT-9: a prefetch or a non-navigation fetch never attempts', function (): void {
+    nexoSsoWithSessionCookie($this)->withHeader('Sec-Purpose', 'prefetch')->get('/nexo-sso-tests/probe')->assertOk();
+    nexoSsoWithSessionCookie($this)->withHeader('Sec-Fetch-Mode', 'cors')->get('/nexo-sso-tests/probe')->assertOk();
 });

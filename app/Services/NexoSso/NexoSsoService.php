@@ -32,6 +32,21 @@ final class NexoSsoService
     }
 
     /**
+     * Origin (scheme://host[:port]) of the configured issuer, or null. The
+     * browser hands forms and their redirects to it (login, central logout), so
+     * the tool's CSP `form-action` must list it when SSO is on. (§3)
+     */
+    public static function issuerOrigin(): ?string
+    {
+        $parts = parse_url((string) config('nexo-sso.issuer', ''));
+        if (! is_array($parts) || ! isset($parts['scheme'], $parts['host'])) {
+            return null;
+        }
+
+        return strtolower($parts['scheme']).'://'.strtolower($parts['host']).(isset($parts['port']) ? ':'.$parts['port'] : '');
+    }
+
+    /**
      * Authorization request: code + PKCE(S256) + state + nonce. (AC-FLOW-1, AC-NONCE-1)
      *
      * $prompt: OIDC `prompt` value — `none` performs a silent attempt (the

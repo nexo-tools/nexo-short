@@ -1,7 +1,9 @@
 <?php
 
 it('AC-18: the .htaccess CSP matches the middleware CSP exactly', function () {
-    // The production CSP the middleware emits (no Vite dev server under testing).
+    // The production CSP the middleware emits for the hosted instance (SSO on
+    // against nexoid.alvarocdev.com; no Vite dev server under testing).
+    config(['nexo-sso.enabled' => true, 'nexo-sso.issuer' => 'https://nexoid.alvarocdev.com']);
     $middlewareCsp = $this->get('/')->headers->get('Content-Security-Policy');
 
     // The CSP re-asserted in public/.htaccess for LiteSpeed.

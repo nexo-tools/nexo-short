@@ -1,11 +1,12 @@
 # LiteSpeed's "Force HTTPS" injects a CSP that replaces the middleware's. Re-assert
 # the strict policy here so it wins. This mirrors the PANEL-host CSP from
 # App\Http\Middleware\SecurityHeaders (the superset; the short host is served a
-# tighter script-src by the middleware). MUST match the panel policy exactly —
-# SecurityHeadersHtaccessSyncTest fails on drift.
+# tighter script-src by the middleware) as the hosted instance runs it: SSO on,
+# so form-action also allows the Nexo ID issuer (the central logout redirect).
+# MUST match that policy exactly — SecurityHeadersHtaccessSyncTest fails on drift.
 <IfModule mod_headers.c>
     Header always unset Content-Security-Policy
-    Header always set Content-Security-Policy "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data:; font-src 'self'; script-src 'self' 'unsafe-eval' 'sha256-QY4re+NFw+ChK0c8H/EaTpktoUisSWU0fL7V6J43umM='; style-src 'self' 'unsafe-inline'; connect-src 'self' https://nexotools.alvarocdev.com"
+    Header always set Content-Security-Policy "default-src 'self'; base-uri 'self'; form-action 'self' https://nexoid.alvarocdev.com; frame-ancestors 'none'; object-src 'none'; img-src 'self' data:; font-src 'self'; script-src 'self' 'unsafe-eval' 'sha256-QY4re+NFw+ChK0c8H/EaTpktoUisSWU0fL7V6J43umM='; style-src 'self' 'unsafe-inline'; connect-src 'self' https://nexotools.alvarocdev.com"
 
     # Drop stack-fingerprinting headers (defense-in-depth, audit hardening).
     Header always unset X-Powered-By
