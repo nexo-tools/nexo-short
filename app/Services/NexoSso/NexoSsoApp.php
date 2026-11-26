@@ -16,7 +16,8 @@ final class NexoSsoApp
     /** Reserved domains (RFC 2606/6761): a placeholder, never somebody's inbox. */
     private const PLACEHOLDER_DOMAINS = ['example.com', 'example.net', 'example.org', 'localhost'];
 
-    private const PLACEHOLDER_SUFFIXES = ['.example', '.invalid', '.localhost', '.test'];
+    /** …and every name under them (mail.example.com is as reserved as example.com). */
+    private const PLACEHOLDER_SUFFIXES = ['.example', '.invalid', '.localhost', '.test', '.example.com', '.example.net', '.example.org'];
 
     /**
      * The tool's name: the chrome's brand (nexo-ui's NexoChrome::brand(), the

@@ -98,6 +98,43 @@ test('AC-SIGNUP-1: back from the sign-up, the new person has an account here, is
         ->and(session('nexo_sso.sid'))->toBe('signed-up-sid');
 })->with(['sso', 'local']);
 
+test('AC-SIGNUP-1: the sign-up flow waits an hour (sign-up + verification mail), a plain sign-in still 10 minutes', function (): void {
+    config(['nexo-sso.auth_mode' => 'sso']);
+    $nonce = null;
+    nexoSsoSignupProvider($nonce);
+
+    $signup = nexoSsoAuthorizeQuery($this->get(route('nexo-sso.enter', ['to' => '/nexo-sso-tests/panel', 'signup' => '1'])));
+    $plain = nexoSsoAuthorizeQuery($this->get(route('nexo-sso.enter', ['to' => '/nexo-sso-tests/panel'])));
+
+    $this->travel(30)->minutes(); // a sign-in would have expired by now
+
+    $nonce = $plain['nonce']; // a valid answer: only its age can refuse it
+    $this->get(route('nexo-sso.callback', ['code' => 'c', 'state' => $plain['state']]))
+        ->assertRedirect(route('login'))
+        ->assertSessionHasErrors('nexo_sso');
+    $this->assertGuest();
+
+    $nonce = $signup['nonce'];
+    $this->get(route('nexo-sso.callback', ['code' => 'signup-code', 'state' => $signup['state']]))
+        ->assertRedirect(url('/nexo-sso-tests/panel'));
+    $this->assertAuthenticatedAs(User::query()->where('email', 'just-signed-up@example.com')->sole());
+});
+
+test('AC-SIGNUP-1: after an hour the sign-up flow is gone too', function (): void {
+    config(['nexo-sso.auth_mode' => 'sso']);
+    $nonce = null;
+    nexoSsoSignupProvider($nonce);
+
+    $signup = nexoSsoAuthorizeQuery($this->get(route('nexo-sso.enter', ['to' => '/x', 'signup' => '1'])));
+    $nonce = $signup['nonce'];
+    $this->travel(61)->minutes();
+
+    $this->get(route('nexo-sso.callback', ['code' => 'signup-code', 'state' => $signup['state']]))
+        ->assertRedirect(route('login'))
+        ->assertSessionHasErrors('nexo_sso');
+    $this->assertGuest();
+});
+
 test('AC-SIGNUP-2: a session Nexo ID governs goes straight to `to` (no provider call, no prompt)', function (string $mode): void {
     config(['nexo-sso.auth_mode' => $mode, 'nexo-sso.transition_until' => now()->addMonth()->format('Y-m-d')]);
     Http::fake();

@@ -129,6 +129,22 @@ it('AC-MAIL-5: the by-email line says Nexo ID confirmed the address, with no «i
     'sso, pt' => ['sso', 'pt', 'o Nexo ID confirmou que esse e-mail é seu'],
 ]);
 
+it('AC-MAIL-5: in Spanish the mail says «unir», as every screen does («Unir mi cuenta»), never «vincular»', function (string $mode, string $how) {
+    config(['nexo-sso.enabled' => true, 'nexo-sso.auth_mode' => $mode, 'nexo-sso.transition_until' => now()->addMonth()->format('Y-m-d')]);
+    $user = User::factory()->create(['email' => 'ana@example.com']);
+
+    $mail = (new NexoIdLinked($user, $how))->locale('es');
+    $html = html_entity_decode($mail->render());
+
+    $mail->assertHasSubject('Tu cuenta quedó unida a Nexo ID');
+    expect($html)->toContain('Tu cuenta quedó unida a Nexo ID')
+        ->not->toMatch('/vincul/iu');
+})->with([
+    'local, by email' => ['local', NexoSsoUserResolver::BY_EMAIL],
+    'transition, explicit' => ['transition', NexoSsoUserResolver::EXPLICIT],
+    'sso, by email' => ['sso', NexoSsoUserResolver::BY_EMAIL],
+]);
+
 it('AC-MAIL-6: a new local account gets the verification link without asking for it', function () {
     Notification::fake();
     config(['nexo.allow_registration' => true]);

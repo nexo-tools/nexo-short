@@ -129,14 +129,15 @@ it('AC-AUTHMODE: an SSO session in transition does not see the banner', function
         ->assertDontSee('data-nexo-sso-transition-banner', false);
 });
 
-it('AC-AUTHMODE: transition sends GET /register to the Nexo ID sign-up and 404s the POST', function () {
+it('AC-AUTHMODE: transition sends GET /register to the Nexo ID sign-up (and back to the panel) and 404s the POST', function () {
     config([
         'nexo-sso.auth_mode' => 'transition',
         'nexo-sso.transition_until' => now()->addMonth()->format('Y-m-d'),
         'nexo-sso.issuer' => 'https://nexoid.test',
     ]);
 
-    $this->get(panelUrl('register'))->assertRedirect('https://nexoid.test/register');
+    // Through the entry with signup=1 (sso-client v2.2): Nexo ID's sign-up, then this panel.
+    $this->get(panelUrl('register'))->assertRedirect(route('nexo-sso.enter', ['to' => '/panel', 'signup' => 1]));
     $this->post(panelUrl('register'), ['name' => 'X', 'email' => 'x@example.com'])->assertNotFound();
 });
 

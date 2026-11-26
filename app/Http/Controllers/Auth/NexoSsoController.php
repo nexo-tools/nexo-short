@@ -92,7 +92,9 @@ class NexoSsoController extends Controller
      * sign-up and, once the email is verified, comes back here with a code —
      * an account in this tool, signed in, on `to`. A Nexo ID that doesn't know
      * `create` shows its login, which links to its sign-up and keeps the
-     * authorize. Any other value of `signup` is ignored. (AC-SIGNUP)
+     * authorize. Its flow waits up to an hour (NexoSsoFlows::SIGNUP_TTL): the
+     * sign-up and the verification mail take longer than a sign-in. Any other
+     * value of `signup` is ignored. (AC-SIGNUP)
      *
      * A signed-in password session (local or transition) is simply let in:
      * joining an account to Nexo ID is only ever explicit, through
@@ -109,10 +111,11 @@ class NexoSsoController extends Controller
             return redirect()->to(url($to));
         }
 
-        $prompt = $request->query('signup') === '1' ? 'create' : null;
+        $signup = $request->query('signup') === '1';
 
         try {
-            $url = $this->authorizeUrl($request, $sso, $flows, NexoSsoFlows::INTERACTIVE, return: $to, prompt: $prompt);
+            $url = $this->authorizeUrl($request, $sso, $flows, NexoSsoFlows::INTERACTIVE, return: $to,
+                prompt: $signup ? 'create' : null, ttl: $signup ? NexoSsoFlows::SIGNUP_TTL : null);
         } catch (Throwable) {
             return $this->failed(__('Sign-in with Nexo ID is temporarily unavailable. Please try again later.'));
         }
@@ -639,9 +642,9 @@ class NexoSsoController extends Controller
     }
 
     /** Starts a flow (state + PKCE + nonce + mode) and returns the provider URL. (AC-FLOW-1) */
-    private function authorizeUrl(Request $request, NexoSsoService $sso, NexoSsoFlows $flows, string $mode, ?string $return = null, ?string $prompt = null): string
+    private function authorizeUrl(Request $request, NexoSsoService $sso, NexoSsoFlows $flows, string $mode, ?string $return = null, ?string $prompt = null, ?int $ttl = null): string
     {
-        $flow = $flows->start($request, $mode, $return);
+        $flow = $ttl !== null ? $flows->start($request, $mode, $return, $ttl) : $flows->start($request, $mode, $return);
 
         return $sso->buildAuthorizeUrl($flow['state'], $flow['challenge'], $flow['nonce'], $prompt); // discovery may hit the network
     }
