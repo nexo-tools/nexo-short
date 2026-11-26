@@ -21,12 +21,14 @@ it('calls its panel «Tus links cortos» in the menu, the sheet, the tab and the
 it('H-06: says in one line what Nexo ID is on the sign-in screen', function () {
     config(['nexo-sso.enabled' => true, 'nexo-sso.issuer' => 'https://id.example.test']);
 
-    $this->get(panelUrl('login'))->assertOk()->assertSee('data-short-nexo-id-intro', false)
-        ->assertSee(__('Nexo ID is your one account for every Nexo tool: with the same email and password you sign in to Nexo Short, Nexo Links and the rest.'));
+    // Since the usability pass of F3 (2026-11-26) the line is the shared one of
+    // <x-nexo-sign-in-options>, the same in the five tools.
+    $this->get(panelUrl('login'))->assertOk()->assertSee('data-nexo-id-explainer', false)
+        ->assertSee(__('nexo.auth.explainer'));
 
     // Standalone there is no Nexo ID to explain.
     config(['nexo-sso.enabled' => false]);
-    $this->get(panelUrl('login'))->assertOk()->assertDontSee('data-short-nexo-id-intro', false);
+    $this->get(panelUrl('login'))->assertOk()->assertDontSee('data-nexo-id-explainer', false);
 });
 
 it('sends a signed-in visitor of the landing to the panel, never to sign in again', function () {

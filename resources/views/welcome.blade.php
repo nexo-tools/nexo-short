@@ -99,7 +99,7 @@
             <div class="mt-6 rounded-2xl border border-line bg-surface p-5 sm:p-6">
                 <p class="break-all font-mono text-sm text-muted">https://example.com/a/very/long/campaign/url?utm_source=newsletter&amp;utm_campaign=spring</p>
                 <p class="mt-3 text-xl font-semibold tracking-tight text-ink sm:text-2xl">
-                    <span class="text-primary">{{ $shortHost }}</span>/spring
+                    <span class="text-link">{{ $shortHost }}</span>/spring
                 </p>
             </div>
 

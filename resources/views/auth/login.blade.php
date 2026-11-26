@@ -11,12 +11,6 @@
         <x-nexo-auth-card>
             <h1 class="text-xl font-semibold text-ink">{{ __('Sign in to your account') }}</h1>
 
-            {{-- H-nexoshort-06: the page used to be one button that never said
-                 what Nexo ID is. One line, no jargon. --}}
-            @if ($ssoFirst)
-                <p class="mt-2 text-sm text-muted" data-short-nexo-id-intro>{{ __('Nexo ID is your one account for every Nexo tool: with the same email and password you sign in to Nexo Short, Nexo Links and the rest.') }}</p>
-            @endif
-
             @if (session('status'))
                 <p class="nexo-flash mt-4" role="status">{{ session('status') }}</p>
             @endif
