@@ -35,7 +35,8 @@ return [
     |   local       self-host default: local password login and registration, plus
     |               "Continue with Nexo ID" when SSO is on.
     |   transition  Nexo ID first; email+password only for accounts not yet linked
-    |               to Nexo ID, no local registration, no local "remember me".
+    |               to Nexo ID, no local registration, no local "remember me"; a
+    |               password session of an account already linked is closed.
     |               From the day after NEXO_AUTH_TRANSITION_UNTIL it behaves as sso.
     |   sso         only Nexo ID: local login, registration and reset answer 404,
     |               and a session Nexo ID does not govern is closed.

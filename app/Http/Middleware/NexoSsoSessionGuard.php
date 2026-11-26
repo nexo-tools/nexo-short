@@ -10,6 +10,7 @@ use App\Services\NexoSso\NexoSsoRevocations;
 use App\Services\NexoSso\NexoSsoService;
 use App\Services\NexoSso\NexoSsoSession;
 use Closure;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Symfony\Component\HttpFoundation\Response;
@@ -31,8 +32,11 @@ use Symfony\Component\HttpFoundation\Response;
  *
  * In sso mode a session Nexo ID does not govern (a local password login, a
  * local remember-me) is closed and sent through /auth/nexo/enter?to=<this URL>:
- * with a live Nexo ID session that is 0 clicks. On the public surfaces of the
- * silent exclusions it is just closed, and the page is served as a guest.
+ * with a live Nexo ID session that is 0 clicks. In transition mode the same
+ * happens to such a session of an account already linked to Nexo ID (it may
+ * no longer use its password, §2.7); unlinked accounts keep theirs until the
+ * cutover. On the public surfaces of the silent exclusions it is just closed,
+ * and the page is served as a guest.
  *
  * Install (per tool): append to the `web` middleware group, after the session
  * (appending does that). With SSO disabled this is a pass-through.
@@ -57,7 +61,7 @@ final class NexoSsoSessionGuard
         }
 
         if (! NexoSsoSession::isSso($request)) {
-            if (! NexoAuthMode::isSso()) {
+            if (! $this->mustBeGoverned($request)) {
                 return $next($request);
             }
 
@@ -118,17 +122,37 @@ final class NexoSsoSessionGuard
         return ! is_numeric($checkedAt) || $now - (int) $checkedAt >= $minutes * 60;
     }
 
-    /** sso mode: a credential Nexo ID doesn't govern is closed; enter brings the person back. */
+    /** Must this session be governed by Nexo ID? sso: always; transition: once the account is linked. */
+    private function mustBeGoverned(Request $request): bool
+    {
+        if (NexoAuthMode::isSso()) {
+            return true;
+        }
+
+        $user = $request->user();
+
+        return NexoAuthMode::isTransition()
+            && $user instanceof Model
+            && (string) $user->getAttribute('nexo_id_sub') !== '';
+    }
+
+    /**
+     * A credential Nexo ID doesn't govern is closed. A page navigation goes
+     * through enter and comes back to itself (0 clicks with a live Nexo ID
+     * session); anything else — a form POST, an old tab's "Sign out" — ends on
+     * the signed-out screen: re-entering would sign the person straight back
+     * in, and there is no page to return to. JSON gets 401.
+     */
     private function closeUngoverned(Request $request): Response
     {
         $to = NexoSsoRequest::isPageNavigation($request) ? NexoSsoRequest::currentPath($request) : null;
 
         NexoSsoSession::end($request);
 
-        if ($request->expectsJson()) {
-            return response()->json(['reason' => 'signed_out'], 401);
+        if ($to === null) {
+            return NexoSsoSession::endedResponse($request);
         }
 
-        return redirect()->route('nexo-sso.enter', $to !== null ? ['to' => $to] : []);
+        return redirect()->route('nexo-sso.enter', ['to' => $to]);
     }
 }

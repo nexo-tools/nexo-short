@@ -2,8 +2,10 @@
 
 // GET /auth/nexo/signed-out — where every sign-out ends (§2.5). (AC-SIGNEDOUT)
 
+use App\Http\Controllers\Auth\NexoSsoController;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Route;
 
 require_once __DIR__.'/NexoSsoTestSupport.php';
 
@@ -54,6 +56,17 @@ test('AC-SIGNEDOUT-3: it renders in Spanish and Portuguese too', function (strin
 
 test('AC-SIGNEDOUT-4: it is never cached and never indexed', function (): void {
     $response = $this->get(route('nexo-sso.signed-out'));
+
+    expect((string) $response->headers->get('Cache-Control'))->toContain('no-store');
+    $response->assertHeader('X-Robots-Tag', 'noindex');
+});
+
+test('AC-SIGNEDOUT-4: the controller sets no-store and noindex itself, whatever the tool\'s header middleware does', function (): void {
+    // Served from a path outside /auth/nexo, so a tool middleware that marks
+    // the auth screens no-store can't be the one setting it.
+    Route::middleware('web')->get('/nexo-sso-tests/signed-out', [NexoSsoController::class, 'signedOut']);
+
+    $response = $this->get('/nexo-sso-tests/signed-out')->assertOk();
 
     expect((string) $response->headers->get('Cache-Control'))->toContain('no-store');
     $response->assertHeader('X-Robots-Tag', 'noindex');

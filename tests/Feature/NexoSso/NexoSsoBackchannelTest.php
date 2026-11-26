@@ -10,6 +10,7 @@ use App\Services\NexoSso\NexoSsoRevocations;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 
@@ -102,6 +103,9 @@ test('AC-BCL-C3: an invalid logout_token is rejected with 400 invalid_request an
     'wrong event' => fn (): string => nexoSsoLogoutToken(['events' => ['http://schemas.openid.net/event/other' => new stdClass]]),
     'carries a nonce (an id_token)' => fn (): string => nexoSsoLogoutToken(['nonce' => 'abc']),
     'neither sid nor sub' => fn (): string => nexoSsoLogoutToken(['sid' => null, 'sub' => null]),
+    'a sid that is not a string' => fn (): string => nexoSsoLogoutToken(['sid' => 123]),
+    'an empty sid' => fn (): string => nexoSsoLogoutToken(['sid' => '']),
+    'a sub that is not a string' => fn (): string => nexoSsoLogoutToken(['sid' => null, 'sub' => ['x']]),
     'no jti' => fn (): string => nexoSsoLogoutToken(['jti' => null]),
     'iat 6 minutes old' => fn (): string => nexoSsoLogoutToken(['iat' => now()->getTimestamp() - 360, 'exp' => now()->getTimestamp() + 60]),
     'iat 6 minutes ahead' => fn (): string => nexoSsoLogoutToken(['iat' => now()->getTimestamp() + 360, 'exp' => now()->getTimestamp() + 480]),
@@ -128,6 +132,23 @@ test('AC-BCL-C4: a repeated jti is rejected (replay)', function (): void {
     nexoSsoSendLogoutToken(nexoSsoLogoutToken(['jti' => $jti]))->assertStatus(400);
 
     expect(nexoSsoRevocationCount())->toBe(1);
+});
+
+test('AC-BCL-C4: a valid token whose revocation cannot be stored answers 503 and the retry of the same token goes through', function (): void {
+    nexoSsoFakeProvider();
+    $token = nexoSsoLogoutToken(['sid' => 'sid-to-end']);
+    Schema::rename(NexoSsoRevocations::TABLE, 'nexo_sso_revocations_away');
+
+    nexoSsoSendLogoutToken($token)
+        ->assertStatus(503)
+        ->assertExactJson(['error' => 'temporarily_unavailable'])
+        ->assertHeader('Cache-Control', 'no-store, private');
+
+    Schema::rename('nexo_sso_revocations_away', NexoSsoRevocations::TABLE);
+
+    // Nexo ID retries the same token: its jti was released, not burned.
+    nexoSsoSendLogoutToken($token)->assertOk();
+    expect(DB::table(NexoSsoRevocations::TABLE)->where('sid', 'sid-to-end')->exists())->toBeTrue();
 });
 
 test('AC-BCL-C5: a revoked sid ends that session on its next HTML request → signed-out?reason=ended', function (): void {

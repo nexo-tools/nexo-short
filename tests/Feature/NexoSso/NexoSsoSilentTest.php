@@ -5,6 +5,7 @@ use App\Models\User;
 use App\Services\NexoSso\NexoSsoFlows;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Foundation\Testing\TestCase;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\MessageBag;
@@ -36,18 +37,19 @@ function nexoSsoWithSessionCookie(TestCase $test): TestCase
 }
 
 test('AC-SILENT-1: a guest page hands an eligible visitor to the silent attempt, marking it once-per-session', function (): void {
-    $response = nexoSsoWithSessionCookie($this)->get('/nexo-sso-tests/probe');
+    $response = nexoSsoWithSessionCookie($this)->get('/nexo-sso-tests/probe?tab=2');
 
-    $response->assertRedirect(route('nexo-sso.silent'));
+    // The page travels with the attempt, so the visitor returns exactly there;
+    // url.intended is left alone (it belongs to `auth`).
+    $response->assertRedirect(route('nexo-sso.silent', ['to' => '/nexo-sso-tests/probe?tab=2']));
     $response->assertSessionHas('nexo_sso.silent_attempted', true);
-    // The visitor returns exactly where they were going.
-    expect(session('url.intended'))->toBe(url('/nexo-sso-tests/probe'));
+    expect(session('url.intended'))->toBeNull();
 });
 
 test('AC-SILENT-1: the silent authorize request is the standard one (PKCE+state+nonce) plus prompt=none', function (): void {
     nexoSsoFakeProvider();
 
-    $response = $this->get(route('nexo-sso.silent'));
+    $response = $this->get(route('nexo-sso.silent', ['to' => '/nexo-sso-tests/probe']));
 
     $response->assertRedirect();
     $query = nexoSsoAuthorizeQuery($response);
@@ -62,19 +64,26 @@ test('AC-SILENT-1: the silent authorize request is the standard one (PKCE+state+
             rtrim(strtr(base64_encode(hash('sha256', $flow['verifier'], true)), '+/', '-_'), '=')
         );
 
-    // The flow is saved as silent, so the callback picks the silent UX.
-    expect($flow['mode'])->toBe(NexoSsoFlows::SILENT);
+    // The flow is saved as silent, so the callback picks the silent UX, and
+    // it remembers the page it started from.
+    expect($flow['mode'])->toBe(NexoSsoFlows::SILENT)
+        ->and($flow['return'])->toBe('/nexo-sso-tests/probe');
     $response->assertSessionHas('nexo_sso.silent_attempted', true);
 });
 
-test('AC-SILENT-1: a silent callback carrying a code signs the user in and returns to the destination', function (): void {
+test('AC-SILENT-1: an unsafe `to` never reaches the silent flow', function (): void {
+    nexoSsoFakeProvider();
+
+    $query = nexoSsoAuthorizeQuery($this->get(route('nexo-sso.silent', ['to' => '//evil.test/x'])));
+
+    expect(nexoSsoStoredFlow($query['state'])['return'])->toBeNull();
+});
+
+test('AC-SILENT-1: a silent callback carrying a code signs the user in and returns to the page it started from', function (): void {
     nexoSsoFakeProvider(); // default id_token echoes the session nonce
 
     $response = $this
-        ->withSession(nexoSsoFlowSession(NexoSsoFlows::SILENT) + [
-            'nexo_sso.silent_attempted' => true,
-            'url.intended' => url('/target-page'),
-        ])
+        ->withSession(nexoSsoFlowSession(NexoSsoFlows::SILENT, '/target-page') + ['nexo_sso.silent_attempted' => true])
         ->get(route('nexo-sso.callback', ['code' => 'auth-code', 'state' => nexoSsoState()]));
 
     $this->assertAuthenticated();
@@ -85,10 +94,7 @@ test('AC-SILENT-2: login_required after a silent attempt stays guest, shows no e
     Http::fake();
 
     $response = $this
-        ->withSession(nexoSsoFlowSession(NexoSsoFlows::SILENT) + [
-            'nexo_sso.silent_attempted' => true,
-            'url.intended' => url('/target-page'),
-        ])
+        ->withSession(nexoSsoFlowSession(NexoSsoFlows::SILENT, '/target-page') + ['nexo_sso.silent_attempted' => true])
         ->get(route('nexo-sso.callback', ['error' => 'login_required', 'state' => nexoSsoState()]));
 
     $this->assertGuest();
@@ -103,7 +109,7 @@ test('AC-SILENT-2: interaction_required is handled the same silent way', functio
     Http::fake();
 
     $response = $this
-        ->withSession(nexoSsoFlowSession(NexoSsoFlows::SILENT) + ['nexo_sso.silent_attempted' => true, 'url.intended' => url('/target-page')])
+        ->withSession(nexoSsoFlowSession(NexoSsoFlows::SILENT, '/target-page') + ['nexo_sso.silent_attempted' => true])
         ->get(route('nexo-sso.callback', ['error' => 'interaction_required', 'state' => nexoSsoState()]));
 
     $this->assertGuest();
@@ -199,17 +205,50 @@ test('AC-SILENT-6: an intended destination already saved (the deep link auth sto
         ->withSession(['url.intended' => url('/deep/link?tab=2')])
         ->get('/nexo-sso-tests/probe');
 
-    $response->assertRedirect(route('nexo-sso.silent'));
+    $response->assertRedirect(route('nexo-sso.silent', ['to' => '/nexo-sso-tests/probe']));
     expect(session('url.intended'))->toBe(url('/deep/link?tab=2'));
 });
 
 test('AC-SILENT-6: the silent round trip then lands on that saved destination', function (): void {
     nexoSsoFakeProvider();
 
-    $this->withSession(nexoSsoFlowSession(NexoSsoFlows::SILENT) + ['url.intended' => url('/deep/link')])
+    $this->withSession(nexoSsoFlowSession(NexoSsoFlows::SILENT, '/nexo-sso-tests/probe') + ['url.intended' => url('/deep/link')])
         ->get(route('nexo-sso.callback', ['code' => 'auth-code', 'state' => nexoSsoState()]))
         ->assertRedirect(url('/deep/link'));
     $this->assertAuthenticated();
+});
+
+test('AC-SILENT-10: a failed attempt returns to the page it started from and keeps a saved destination for the real sign-in', function (string $error): void {
+    Http::fake();
+
+    // The guest abandoned a sign-in (auth saved /deep/link) and opened a public
+    // page: no Nexo ID session must not send them to that deep link — it is
+    // protected, so they would be bounced straight into a sign-in.
+    $this->withSession(nexoSsoFlowSession(NexoSsoFlows::SILENT, '/nexo-sso-tests/probe') + ['url.intended' => url('/deep/link')])
+        ->get(route('nexo-sso.callback', ['error' => $error, 'state' => nexoSsoState()]))
+        ->assertRedirect(url('/nexo-sso-tests/probe'));
+
+    $this->assertGuest();
+    expect(session('url.intended'))->toBe(url('/deep/link'));
+})->with(['login_required', 'interaction_required', 'server_error']);
+
+test('AC-SILENT-10: with the provider unreachable the attempt goes back to the page, no error UI', function (): void {
+    Http::fake(fn () => throw new ConnectionException('provider down'));
+
+    $this->withSession(['url.intended' => url('/deep/link')])
+        ->get(route('nexo-sso.silent', ['to' => '/nexo-sso-tests/probe']))
+        ->assertRedirect(url('/nexo-sso-tests/probe'))
+        ->assertSessionHasNoErrors();
+
+    expect(session('url.intended'))->toBe(url('/deep/link'));
+});
+
+test('AC-SILENT-10: a direct hit without `to` that fails lands on the public root, never the panel', function (): void {
+    Http::fake();
+
+    $this->withSession(nexoSsoFlowSession(NexoSsoFlows::SILENT))
+        ->get(route('nexo-sso.callback', ['error' => 'login_required', 'state' => nexoSsoState()]))
+        ->assertRedirect(url('/'));
 });
 
 test('AC-SILENT-7: the auth screens never attempt (login, register, password.*, verification.*, auth/nexo/*)', function (string $name): void {
@@ -231,7 +270,20 @@ test('AC-SILENT-8: a request carrying validation errors back to a form never att
         ->assertSessionMissing('nexo_sso.silent_attempted');
 });
 
-test('AC-SILENT-9: a prefetch or a non-navigation fetch never attempts', function (): void {
-    nexoSsoWithSessionCookie($this)->withHeader('Sec-Purpose', 'prefetch')->get('/nexo-sso-tests/probe')->assertOk();
-    nexoSsoWithSessionCookie($this)->withHeader('Sec-Fetch-Mode', 'cors')->get('/nexo-sso-tests/probe')->assertOk();
+// One request per case: test headers persist across requests in a test, so
+// two cases in one test would let the first header mask the second.
+test('AC-SILENT-9: a prefetch or a non-navigation fetch never attempts', function (string $header, string $value): void {
+    nexoSsoWithSessionCookie($this)->withHeader($header, $value)->get('/nexo-sso-tests/probe')
+        ->assertOk()
+        ->assertSessionMissing('nexo_sso.silent_attempted');
+})->with([
+    'speculative prefetch' => ['Sec-Purpose', 'prefetch'],
+    'legacy prefetch' => ['Purpose', 'prefetch'],
+    'fetch()' => ['Sec-Fetch-Mode', 'cors'],
+    'subresource' => ['Sec-Fetch-Mode', 'no-cors'],
+]);
+
+test('AC-SILENT-9: a real navigation (Sec-Fetch-Mode: navigate) does attempt', function (): void {
+    nexoSsoWithSessionCookie($this)->withHeader('Sec-Fetch-Mode', 'navigate')->get('/nexo-sso-tests/probe')
+        ->assertRedirect(route('nexo-sso.silent', ['to' => '/nexo-sso-tests/probe']));
 });

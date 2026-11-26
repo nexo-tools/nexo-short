@@ -66,6 +66,17 @@ test('AC-SESS-3: an id_token without sid (provider before back-channel) still si
         ->and(session('nexo_sso.sid'))->toBeNull();
 });
 
+test('AC-SESS-3: a sign-in gets a fresh session id (no session fixation)', function (): void {
+    nexoSsoFakeProvider();
+    $this->withSession(nexoSsoFlowSession());
+    $before = session()->getId();
+
+    $this->get(route('nexo-sso.callback', ['code' => 'auth-code', 'state' => nexoSsoState()]))->assertRedirect();
+
+    $this->assertAuthenticated();
+    expect(session()->getId())->not->toBe($before);
+});
+
 test('AC-SESS-4: a sign-in never sets a tool remember-me cookie', function (): void {
     nexoSsoFakeProvider();
 

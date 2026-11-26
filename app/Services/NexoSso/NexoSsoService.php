@@ -239,10 +239,19 @@ final class NexoSsoService
             throw new NexoSsoException('logout_token must not carry a nonce.');
         }
 
+        // A sid or a sub, and each one that is present a non-empty string: a
+        // malformed sid must not degrade into a by-sub revocation (every
+        // session of the person instead of one device).
         $sid = $claims['sid'] ?? null;
         $sub = $claims['sub'] ?? null;
-        if (! (is_string($sid) && $sid !== '') && ! (is_string($sub) && $sub !== '')) {
+        if ($sid === null && $sub === null) {
             throw new NexoSsoException('logout_token without sid or sub.');
+        }
+
+        foreach (['sid' => $sid, 'sub' => $sub] as $claim => $value) {
+            if ($value !== null && (! is_string($value) || $value === '')) {
+                throw new NexoSsoException('logout_token with a malformed '.$claim.'.');
+            }
         }
 
         $jti = $claims['jti'] ?? null;
@@ -251,11 +260,26 @@ final class NexoSsoService
         }
 
         // Last, so a token that fails any other check doesn't burn its jti.
-        if (! Cache::add('nexo-sso.logout-jti.'.hash('sha256', $jti), true, self::LOGOUT_TOKEN_JTI_TTL)) {
+        if (! Cache::add($this->logoutJtiKey($jti), true, self::LOGOUT_TOKEN_JTI_TTL)) {
             throw new NexoSsoException('logout_token replayed (jti already seen).');
         }
 
         return $claims;
+    }
+
+    /**
+     * Forgets the jti of a validated logout_token whose revocation could not be
+     * stored, so the provider's retry of that same token is not refused as a
+     * replay.
+     *
+     * @param  array<string, mixed>  $claims  as returned by validateLogoutToken()
+     */
+    public function releaseLogoutToken(array $claims): void
+    {
+        $jti = $claims['jti'] ?? null;
+        if (is_string($jti) && $jti !== '') {
+            Cache::forget($this->logoutJtiKey($jti));
+        }
     }
 
     /**
@@ -333,6 +357,11 @@ final class NexoSsoService
                 ->throw()
                 ->json()
         );
+    }
+
+    private function logoutJtiKey(string $jti): string
+    {
+        return 'nexo-sso.logout-jti.'.hash('sha256', $jti);
     }
 
     private function http(): PendingRequest

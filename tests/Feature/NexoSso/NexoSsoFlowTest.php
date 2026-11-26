@@ -112,6 +112,20 @@ test('AC-FLOW-2: a state is single use — replaying the callback is rejected', 
     $this->assertGuest();
 });
 
+test('AC-FLOW-2: a flow older than 10 minutes is expired — its callback is rejected before any provider call', function (): void {
+    Http::fake();
+    $session = nexoSsoFlowSession();
+
+    $this->travel(601)->seconds();
+
+    $this->withSession($session)
+        ->get(route('nexo-sso.callback', ['code' => 'auth-code', 'state' => nexoSsoState()]))
+        ->assertRedirect(route('login'))
+        ->assertSessionHasErrors('nexo_sso');
+    $this->assertGuest();
+    Http::assertNothingSent();
+});
+
 test('AC-FLOW-2: the user denying consent (provider error, no code) redirects to login with a safe error and no session', function (): void {
     Http::fake();
 

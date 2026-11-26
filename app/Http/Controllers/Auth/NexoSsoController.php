@@ -52,9 +52,9 @@ class NexoSsoController extends Controller
      * Silent attempt (OIDC prompt=none): same authorize request plus
      * `prompt=none`, marked in the session so it runs at most once per session
      * (the NexoSsoSilentLogin middleware checks the mark BEFORE redirecting
-     * here — no retry loop). Every failure here is invisible by design: the
-     * user never asked for anything, so on any hiccup they just continue to
-     * where they were going. (AC-SILENT-1, AC-SILENT-2)
+     * here — no retry loop). `?to=` is the page the attempt started from.
+     * Every failure here is invisible by design: the user never asked for
+     * anything, so on any hiccup they stay on that page. (AC-SILENT-1, AC-SILENT-2)
      */
     public function silent(Request $request, NexoSsoService $sso, NexoSsoFlows $flows): RedirectResponse
     {
@@ -63,11 +63,13 @@ class NexoSsoController extends Controller
         // Idempotent (the middleware already set it); also covers direct hits.
         $request->session()->put('nexo_sso.silent_attempted', true);
 
+        $to = NexoSsoRequest::safePath($request->query('to'));
+
         try {
-            $url = $this->authorizeUrl($request, $sso, $flows, NexoSsoFlows::SILENT, prompt: 'none');
+            $url = $this->authorizeUrl($request, $sso, $flows, NexoSsoFlows::SILENT, return: $to, prompt: 'none');
         } catch (Throwable) {
-            // Provider unreachable: continue to the destination, no error UI.
-            return redirect()->intended($this->home());
+            // Provider unreachable: back to the page, no error UI.
+            return $this->silentFallback($to);
         }
 
         return redirect()->away($url);
@@ -211,7 +213,8 @@ class NexoSsoController extends Controller
      * Back-channel logout (OIDC Back-Channel Logout 1.0): Nexo ID POSTs a
      * signed logout_token server to server. Stateless (no session, no CSRF, no
      * cookies). 200 empty = revoked; 400 = not a valid token; 501 = switched
-     * off. Always no-store. (AC-BCL-C)
+     * off; 503 = valid, but the revocation could not be stored (the provider
+     * retries the same token, so its jti is released). Always no-store. (AC-BCL-C)
      */
     public function backchannel(Request $request, NexoSsoService $sso, NexoSsoRevocations $revocations): Response|JsonResponse
     {
@@ -231,7 +234,15 @@ class NexoSsoController extends Controller
 
         $sid = is_string($claims['sid'] ?? null) ? $claims['sid'] : null;
         $sub = is_string($claims['sub'] ?? null) ? $claims['sub'] : null;
-        $revocations->revoke($sid, $sub);
+
+        try {
+            $revocations->revoke($sid, $sub);
+        } catch (Throwable $e) {
+            report($e);
+            $sso->releaseLogoutToken($claims);
+
+            return response()->json(['error' => 'temporarily_unavailable'], 503, $headers);
+        }
 
         return response('', 200, $headers);
     }
@@ -251,7 +262,7 @@ class NexoSsoController extends Controller
         // session mark, continue to the destination with no error UI. (AC-SILENT-2)
         if ($request->filled('error') || ! $request->filled('code')) {
             return $silent
-                ? redirect()->intended($this->home())
+                ? $this->silentFallback($flow['return'])
                 : $this->failed(__('Sign-in with Nexo ID failed. Please try again.'));
         }
 
@@ -262,14 +273,14 @@ class NexoSsoController extends Controller
             $user = $resolver->resolve($claims);
         } catch (NexoSsoLinkRefusedException) {
             return $silent
-                ? redirect()->intended($this->home()) // they'll see it if they sign in interactively
+                ? $this->silentFallback($flow['return']) // they'll see it if they sign in interactively
                 : $this->failed(__('An account with this email already exists. Verify your email on Nexo ID first.')); // AC-LINK-2
         } catch (Throwable $e) {
             // Invalid token or provider down mid-flow: safe error, no session. (AC-FLOW-3, AC-DEGRADE-2)
             report($e);
 
             return $silent
-                ? redirect()->intended($this->home())
+                ? $this->silentFallback($flow['return'])
                 : $this->failed(__('Sign-in with Nexo ID failed. Please try again.'));
         }
 
@@ -280,6 +291,12 @@ class NexoSsoController extends Controller
 
         // sub/sid for the guard, the raw id_token for the logout hint. (AC-LOGOUT-1)
         NexoSsoSession::establish($request, $claims, $idToken);
+
+        // Silent: a deep link `auth` saved before (url.intended) wins over the
+        // page the attempt started from. (AC-SILENT-6)
+        if ($silent) {
+            return redirect()->intended(url($flow['return'] ?? NexoSsoRequest::home()));
+        }
 
         if ($flow['return'] !== null) {
             $request->session()->forget('url.intended');
@@ -346,6 +363,17 @@ class NexoSsoController extends Controller
         $flow = $flows->start($request, $mode, $return);
 
         return $sso->buildAuthorizeUrl($flow['state'], $flow['challenge'], $flow['nonce'], $prompt); // discovery may hit the network
+    }
+
+    /**
+     * A silent attempt that didn't sign anyone in: back to the page it started
+     * from (the public root for a direct hit — the panel would bounce a guest
+     * straight into a sign-in). Never spends url.intended: a deep link saved
+     * before stays for the real sign-in. (AC-SILENT-10)
+     */
+    private function silentFallback(?string $return): RedirectResponse
+    {
+        return redirect()->to(url($return ?? '/'));
     }
 
     private function failed(string $message): RedirectResponse

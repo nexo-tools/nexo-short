@@ -58,6 +58,18 @@ test('AC-ENTER-2: a signed-in SSO session goes straight to `to` (0 clicks, no pr
     Http::assertNothingSent();
 });
 
+test('AC-ENTER-2: in transition and sso modes too, a signed-in SSO session goes straight to `to`', function (string $mode): void {
+    config(['nexo-sso.auth_mode' => $mode]);
+    Http::fake();
+    $user = User::factory()->create();
+
+    $this->withSession(nexoSsoSignedIn($this, $user))
+        ->get(route('nexo-sso.enter', ['to' => '/some/page']))
+        ->assertRedirect(url('/some/page'));
+
+    Http::assertNothingSent();
+})->with(['transition', 'sso']);
+
 test('AC-ENTER-2: without `to` a signed-in session lands on the panel (home)', function (): void {
     $user = User::factory()->create();
 

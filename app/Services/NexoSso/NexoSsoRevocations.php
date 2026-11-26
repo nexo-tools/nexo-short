@@ -6,6 +6,7 @@ namespace App\Services\NexoSso;
 
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
+use Throwable;
 
 /**
  * Sessions Nexo ID ended (back-channel logout), kept for
@@ -36,6 +37,11 @@ final class NexoSsoRevocations
     /**
      * $authenticatedAt: when this tool session signed in (unix). Unknown (a
      * session from before v2) counts as "before everything".
+     *
+     * Fail-open: asked on every signed-in request, so a lookup that can't run
+     * (the table not migrated yet during a deploy, a database hiccup) is
+     * reported and answers "not revoked" instead of failing the whole app. The
+     * periodic re-validation still closes the session within the window. (R8)
      */
     public function isRevoked(?string $sid, ?string $sub, ?int $authenticatedAt): bool
     {
@@ -48,21 +54,27 @@ final class NexoSsoRevocations
 
         $signedInAt = now()->setTimestamp($authenticatedAt ?? 0);
 
-        return DB::table(self::TABLE)
-            ->where('expires_at', '>', now())
-            ->where(function (Builder $query) use ($sid, $sub, $signedInAt): void {
-                if ($sid !== null) {
-                    $query->orWhere('sid', $sid);
-                }
+        try {
+            return DB::table(self::TABLE)
+                ->where('expires_at', '>', now())
+                ->where(function (Builder $query) use ($sid, $sub, $signedInAt): void {
+                    if ($sid !== null) {
+                        $query->orWhere('sid', $sid);
+                    }
 
-                if ($sub !== null) {
-                    $query->orWhere(fn (Builder $bySub) => $bySub
-                        ->whereNull('sid')
-                        ->where('sub', $sub)
-                        ->where('revoked_at', '>=', $signedInAt));
-                }
-            })
-            ->exists();
+                    if ($sub !== null) {
+                        $query->orWhere(fn (Builder $bySub) => $bySub
+                            ->whereNull('sid')
+                            ->where('sub', $sub)
+                            ->where('revoked_at', '>=', $signedInAt));
+                    }
+                })
+                ->exists();
+        } catch (Throwable $e) {
+            report($e);
+
+            return false;
+        }
     }
 
     /** Deletes the expired rows; returns how many. Run daily by `nexo-sso:prune`. */

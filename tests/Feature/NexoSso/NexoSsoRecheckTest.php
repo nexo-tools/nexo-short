@@ -14,6 +14,7 @@ use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Schema;
 
 require_once __DIR__.'/NexoSsoTestSupport.php';
 
@@ -173,6 +174,39 @@ test('AC-RECHECK-5: with Nexo ID failing, the probe is cached and retried after 
     $this->assertAuthenticatedAs($user);
 });
 
+test('AC-RECHECK-5: with Nexo ID unreachable when the bounce starts, recheck goes back to the page and waits 5 minutes', function (): void {
+    $user = User::factory()->create();
+    $session = nexoSsoSignedIn($this, $user, checkedAgo: 3600);
+    Http::fake(fn () => throw new ConnectionException('provider down'));
+
+    $this->withSession($session)
+        ->get(route('nexo-sso.recheck', ['to' => '/nexo-sso-tests/page']))
+        ->assertRedirect(url('/nexo-sso-tests/page'));
+    $this->assertAuthenticatedAs($user);
+
+    // The probe answers again, but this session already deferred its
+    // re-validation — past the 30 s in-flight window, too.
+    Http::swap(new Factory);
+    nexoSsoFakeProvider();
+    Cache::forget('nexo-sso.probe');
+    $this->travel(31)->seconds();
+    $this->get('/nexo-sso-tests/page')->assertOk();
+
+    $this->travel(270)->seconds();
+    $this->get('/nexo-sso-tests/page')->assertRedirect(route('nexo-sso.recheck', ['to' => '/nexo-sso-tests/page']));
+});
+
+test('AC-RECHECK-5: a revocation lookup that cannot run (table missing mid-deploy) fails open, never a 500', function (): void {
+    $user = User::factory()->create();
+    Schema::drop('nexo_sso_revocations');
+
+    $this->withSession(nexoSsoSignedIn($this, $user, checkedAgo: 60))
+        ->get('/nexo-sso-tests/page')
+        ->assertOk()
+        ->assertSee('page-ok');
+    $this->assertAuthenticatedAs($user);
+});
+
 test('AC-RECHECK-6: NEXO_SSO_RECHECK_MINUTES=0 turns re-validation off', function (): void {
     config(['nexo-sso.recheck_minutes' => 0]);
     Http::fake();
@@ -328,6 +362,17 @@ test('AC-RECHECK-12: in sso mode such a session gets 401 signed_out on JSON', fu
     $this->assertGuest();
 });
 
+test('AC-RECHECK-12: in sso mode such a session sending a form (not a page navigation) is closed and lands on signed-out, not back in', function (): void {
+    config(['nexo-sso.auth_mode' => 'sso']);
+    Http::fake();
+
+    $this->actingAs(User::factory()->create())
+        ->post('/nexo-sso-tests/page')
+        ->assertRedirect(route('nexo-sso.signed-out', ['reason' => 'ended']));
+    $this->assertGuest();
+    Http::assertNothingSent();
+});
+
 test('AC-RECHECK-12: in sso mode such a session on a public excluded surface is closed and served as a guest', function (): void {
     config(['nexo-sso.auth_mode' => 'sso', 'nexo-sso.silent_excluded_routes' => ['nexo-sso-tests.storefront']]);
     Route::middleware(['web', NexoSsoSessionGuard::class])
@@ -342,6 +387,16 @@ test('AC-RECHECK-12: in sso mode such a session on a public excluded surface is 
     $this->assertGuest();
 });
 
+test('AC-RECHECK-12: in transition a password session of an account already linked to Nexo ID is closed too', function (): void {
+    config(['nexo-sso.auth_mode' => 'transition', 'nexo-sso.transition_until' => now()->addMonth()->format('Y-m-d')]);
+    $user = User::factory()->create();
+    $user->forceFill(['nexo_id_sub' => 'linked-sub'])->save();
+
+    $this->actingAs($user)->get('/nexo-sso-tests/page')
+        ->assertRedirect(route('nexo-sso.enter', ['to' => '/nexo-sso-tests/page']));
+    $this->assertGuest();
+});
+
 test('AC-RECHECK-12: in local and transition modes a password session is left alone', function (string $mode): void {
     config(['nexo-sso.auth_mode' => $mode]);
     Http::fake();
@@ -351,6 +406,23 @@ test('AC-RECHECK-12: in local and transition modes a password session is left al
     $this->assertAuthenticatedAs($user);
     Http::assertNothingSent();
 })->with(['local', 'transition']);
+
+test('AC-RECHECK-12: in local mode a password session of a linked account is left alone', function (): void {
+    Http::fake();
+    $user = User::factory()->create();
+    $user->forceFill(['nexo_id_sub' => 'linked-sub'])->save();
+
+    $this->actingAs($user)->get('/nexo-sso-tests/page')->assertOk();
+    $this->assertAuthenticatedAs($user);
+});
+
+test('AC-RECHECK-14: recheck needs a session — a guest never starts a re-validation', function (): void {
+    Http::fake();
+
+    $this->get(route('nexo-sso.recheck', ['to' => '/nexo-sso-tests/page']))
+        ->assertRedirect(route('login'));
+    Http::assertNothingSent();
+});
 
 test('AC-RECHECK-13: with SSO off the guard is a pass-through', function (): void {
     config(['nexo-sso.enabled' => false]);

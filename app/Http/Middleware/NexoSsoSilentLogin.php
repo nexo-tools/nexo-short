@@ -16,9 +16,12 @@ use Symfony\Component\HttpFoundation\Response;
  * anyone else comes straight back untouched (the provider answers
  * `login_required` without rendering any UI). (AC-SILENT-1..5)
  *
- * It never steals a destination (AC-SILENT-6): a `url.intended` already saved
- * — the deep link `auth` stored before sending the guest to sign in — is kept,
- * not replaced by this page. It never acts on the auth screens (login,
+ * It never steals a destination (AC-SILENT-6): the page it starts from travels
+ * with the flow (`?to=`), so `url.intended` — the deep link `auth` stored before
+ * sending the guest to sign in — is neither replaced by this page nor spent on
+ * a failed attempt: with a live Nexo ID session the person lands on that saved
+ * deep link, without one they stay on this page (AC-SILENT-10). It never acts
+ * on the auth screens (login,
  * register, password.*, verification.*, auth/nexo/*) nor on a request that is
  * carrying validation errors back to a form (AC-SILENT-7, AC-SILENT-8): those
  * belong to a person in the middle of signing in, and bouncing them would
@@ -43,11 +46,7 @@ final class NexoSsoSilentLogin
         if ($this->shouldAttempt($request)) {
             $request->session()->put('nexo_sso.silent_attempted', true);
 
-            if (! $request->session()->has('url.intended')) {
-                redirect()->setIntendedUrl($request->fullUrl());
-            }
-
-            return redirect()->route('nexo-sso.silent');
+            return redirect()->route('nexo-sso.silent', ['to' => NexoSsoRequest::currentPath($request)]);
         }
 
         return $next($request);
