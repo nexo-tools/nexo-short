@@ -34,7 +34,8 @@ runs the cookieless `short` middleware group); the panel answers every other hos
 | panel | `POST /links` | LinkController@store — `throttle:link-creation` (per user + IP) |
 | panel | `GET /links/{link}/stats` | LinkController@stats (owner-only) |
 | panel | `GET /privacidad`, `GET /terminos` | [LegalController](../app/Http/Controllers/LegalController.php) — privacy (ADR-006) + terms of use (ADR-005 §8), content in `lang/<locale>/legal.php`. The old `/privacy` and `/terms` 301 here |
-| panel | `GET /auth/nexo/redirect`, `GET /auth/nexo/callback` | Nexo ID SSO (only when `NEXO_SSO_ENABLED`; [NexoSsoController](../app/Http/Controllers/Auth/NexoSsoController.php)) |
+| panel | `GET /auth/nexo/{redirect,silent,callback,enter,recheck,signed-out}`, `POST /auth/nexo/logout` | Nexo ID SSO (only when `NEXO_SSO_ENABLED`; [NexoSsoController](../app/Http/Controllers/Auth/NexoSsoController.php), nexo-sso-client v2) |
+| panel | `POST /auth/nexo/backchannel-logout` | Back-channel logout from Nexo ID — out of the `web` stack (no session, no CSRF, no cookies), `throttle:60,1` |
 
 ## Layers
 
@@ -52,14 +53,21 @@ runs the cookieless `short` middleware group); the panel answers every other hos
   check at creation (env-optional, fail-open/closed), operator moderation commands
   `nexo:link-deactivate` / `nexo:link-activate`.
 - **SSO (ADR-003)** — `App\Services\NexoSso\*` + `NexoSsoController`, the reusable
-  `nexo-sso-client` template (copied unmodified; OAuth2+PKCE/OIDC against Nexo ID). Off by
-  default (`NEXO_SSO_ENABLED=false`) → standalone auth intact; sessions are tool-owned
-  (provider downtime never logs anyone out). Callback on the **panel host**.
+  `nexo-sso-client` template v2 (copied unmodified except its adaptation points: `home` =
+  `/panel` and the user resolver; OAuth2+PKCE/OIDC against Nexo ID). Off by default
+  (`NEXO_SSO_ENABLED=false`) → standalone auth intact. Since v2 Nexo ID controls the session:
+  `NexoSsoSessionGuard` applies back-channel revocations (`nexo_sso_revocations`, pruned daily
+  by `nexo-sso:prune`) and re-validates every `NEXO_SSO_RECHECK_MINUTES` with `prompt=none` on
+  GET page navigations, fail-open (provider downtime never logs anyone out). Auth modes
+  `local | transition | sso` through `NexoAuthMode` + `EnsureLocalAuth`. Callback on the
+  **panel host**.
 - **Validation rules** — [ReservedSlug](../app/Rules/ReservedSlug.php) (format + reserved
   list), [LinkTargetUrl](../app/Rules/LinkTargetUrl.php) (http/https whitelist),
   [NotFlaggedTargetUrl](../app/Rules/NotFlaggedTargetUrl.php) (Safe Browsing).
-- **Middleware** — `SecurityHeaders` (CSP, both hosts), `ShortHostHeaders` (noindex/no-store),
-  `SetLocale` (panel only), `EnsureRegistrationOpen`.
+- **Middleware** — `SecurityHeaders` (CSP, both hosts; `form-action` adds the Nexo ID issuer
+  while SSO is on; `no-store, private` for signed-in requests and auth screens),
+  `ShortHostHeaders` (noindex/no-store), `SetLocale` (panel only), `EnsureRegistrationOpen`,
+  `EnsureLocalAuth`, `NexoSsoSessionGuard` + `NexoSsoSilentLogin` (web group).
 
 ## Data
 

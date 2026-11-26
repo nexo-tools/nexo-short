@@ -42,9 +42,10 @@ Route::middleware('setlocale')->group(function () {
         Route::post('login', [AuthenticatedSessionController::class, 'store'])
             ->middleware([EnsureLocalAuth::class, 'throttle:login-ip']);
 
-        // Registration: off in SSO-only mode, and otherwise closable by env
-        // (self-host default open; hosted instance keeps it closed).
-        Route::middleware([EnsureLocalAuth::class, EnsureRegistrationOpen::class])->group(function () {
+        // Registration: local mode only (transition sends GET to Nexo ID's
+        // sign-up, sso 404s), and otherwise closable by env (self-host default
+        // open; hosted instance keeps it closed).
+        Route::middleware([EnsureLocalAuth::class.':register', EnsureRegistrationOpen::class])->group(function () {
             Route::get('register', [RegisteredUserController::class, 'create'])->name('register');
             Route::post('register', [RegisteredUserController::class, 'store'])->middleware('throttle:10,1');
         });
@@ -53,8 +54,9 @@ Route::middleware('setlocale')->group(function () {
         // a self-hosted instance in local mode had no way back from a forgotten
         // password except the operator editing the database. On the hosted
         // instance the account lives in Nexo ID and recovery belongs there, so
-        // the whole flow rides EnsureLocalAuth with the credential login.
-        Route::middleware(EnsureLocalAuth::class)->group(function () {
+        // the whole flow rides EnsureLocalAuth (closed in sso mode; in
+        // transition only for accounts not linked to Nexo ID).
+        Route::middleware(EnsureLocalAuth::class.':password')->group(function () {
             Route::get('forgot-password', [PasswordResetLinkController::class, 'create'])->name('password.request');
             Route::post('forgot-password', [PasswordResetLinkController::class, 'store'])
                 ->middleware('throttle:5,1')->name('password.email');

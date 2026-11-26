@@ -18,15 +18,16 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Auth mode (ADR-003)
+    | Local registration (ADR-003)
     |--------------------------------------------------------------------------
     |
-    | local | sso | both. Phase 1 implements `local`. Self-hosters open/close
-    | local registration; the hosted instance keeps it closed and runs SSO.
+    | The auth mode itself (NEXO_AUTH_MODE = local | transition | sso) lives in
+    | config/nexo-sso.php with the rest of the Nexo ID contract. In local mode,
+    | self-hosters open/close local registration here; the hosted instance
+    | runs sso, where registration belongs to Nexo ID.
     |
     */
 
-    'auth_mode' => env('NEXO_AUTH_MODE', 'local'),
     'allow_registration' => env('NEXO_ALLOW_REGISTRATION', true),
 
     /*

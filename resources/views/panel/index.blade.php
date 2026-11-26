@@ -13,6 +13,10 @@
     <div class="mx-auto max-w-5xl px-4 py-10">
         <h1 class="text-2xl font-semibold text-ink">{{ __('Your links') }}</h1>
 
+        {{-- Transition auth mode only (nexo-sso-client): a password session is
+             told the date and offered "Link my account". Renders nothing otherwise. --}}
+        <x-nexo-sso.transition-banner class="mt-4" />
+
         @if (session('status'))
             <p role="status" class="nexo-flash mt-4">{{ session('status') }}</p>
         @endif

@@ -6,6 +6,7 @@ use App\Http\Middleware\SecurityHeaders;
 use App\Http\Middleware\SetLocale;
 use App\Http\Middleware\ShortHostHeaders;
 use App\Mail\OperatorAlert;
+use App\Services\NexoSso\NexoAuthMode;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -57,6 +58,11 @@ return Application::configure(basePath: dirname(__DIR__))
             NexoSsoSessionGuard::class,
             NexoSsoSilentLogin::class,
         ]);
+
+        // Where `auth` sends a guest. SSO-only (NEXO_AUTH_MODE=sso): a deep link
+        // goes through Nexo ID and comes back to itself, never showing /login.
+        // Otherwise the login page, as before.
+        $middleware->redirectGuestsTo(fn (Request $request): string => NexoAuthMode::guestRedirectUrl($request));
 
         // Shared preference cookies (theme + language) are scoped to the parent
         // domain so they cross every ecosystem tool. Each tool has its own APP_KEY,

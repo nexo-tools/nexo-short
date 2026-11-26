@@ -16,7 +16,7 @@ it('leads with what the tool does, not with its own name', function () {
 });
 
 it('offers registration on the landing when the instance allows it', function () {
-    config()->set('nexo.auth_mode', 'local');
+    config()->set('nexo-sso.auth_mode', 'local');
     config()->set('nexo.allow_registration', true);
 
     $html = $this->get(panelUrl('/'))->assertOk()->getContent();
@@ -26,7 +26,7 @@ it('offers registration on the landing when the instance allows it', function ()
 });
 
 it('does not offer registration when the instance has it closed', function () {
-    config()->set('nexo.auth_mode', 'local');
+    config()->set('nexo-sso.auth_mode', 'local');
     config()->set('nexo.allow_registration', false);
 
     $html = $this->get(panelUrl('/'))->assertOk()->getContent();
