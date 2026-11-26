@@ -97,6 +97,23 @@ it('AC-MAIL-5: «Link my account» (maybe with another email) tells the owner to
         ->not->toContain(e(__('If you did not do this, change your password and write to us: your email address was verified by the identity provider, so someone with access to it linked the account.')));
 });
 
+it('AC-MAIL-5: in transition and sso the mail never says the password keeps working (a linked account signs in with Nexo ID only)', function (string $mode, string $how) {
+    config(['nexo-sso.enabled' => true, 'nexo-sso.auth_mode' => $mode, 'nexo-sso.transition_until' => now()->addMonth()->format('Y-m-d')]);
+    $user = User::factory()->create(['email' => 'ana@example.com']);
+
+    $html = (new NexoIdLinked($user, $how))->render();
+
+    expect($html)->toContain(e(__('From now on you sign in here with your Nexo ID — nothing else changed.')))
+        ->not->toContain(e(__('From now on you can sign in here with your Nexo ID. Your password keeps working — nothing else changed.')))
+        ->not->toContain(e(__('change your password')))
+        ->toContain(e($how === NexoSsoUserResolver::EXPLICIT
+            ? __('If you did not do this, write to us: someone who knew your password signed in here and linked the account.')
+            : __('If you did not do this, write to us: your email address was verified by the identity provider, so someone with access to it linked the account.')));
+})->with([
+    'transition, explicit' => ['transition', NexoSsoUserResolver::EXPLICIT],
+    'sso, by email' => ['sso', NexoSsoUserResolver::BY_EMAIL],
+]);
+
 it('AC-MAIL-6: a new local account gets the verification link without asking for it', function () {
     Notification::fake();
     config(['nexo.allow_registration' => true]);

@@ -36,10 +36,14 @@ class NexoSsoUserResolver
 
     /**
      * The local user these claims already belong to — by sub, or an existing
-     * account linked now by its provider-verified email — or null when nobody
-     * matches (the caller decides whether to create one).
+     * account not joined to any Nexo ID yet, linked now by its provider-
+     * verified email — or null when nobody matches (the caller decides whether
+     * to create one).
      *
      * @param  array<string, mixed>  $claims
+     *
+     * @throws NexoSsoLinkRefusedException the email matches but Nexo ID didn't verify it
+     * @throws NexoSsoLinkConflictException the email matches an account joined to another Nexo ID
      */
     public function find(array $claims): ?User
     {
@@ -67,12 +71,22 @@ class NexoSsoUserResolver
             throw new NexoSsoLinkRefusedException('Email not verified by the identity provider.');
         }
 
-        $firstLink = (string) $existing->getAttribute('nexo_id_sub') === '';
-        $existing->forceFill(['nexo_id_sub' => $sub])->save();
-
-        if ($firstLink) {
-            $this->linked($existing, $claims, self::BY_EMAIL);
+        // Already joined to ANOTHER Nexo ID (its owner may have linked one with
+        // a different email): the email it still carries here proves nothing
+        // any more — that mailbox may not even be theirs now. One account, one
+        // identity: never re-joined behind its owner's back. (AC-LINK-4)
+        if ((string) $existing->getAttribute('nexo_id_sub') !== '') {
+            throw new NexoSsoLinkConflictException(NexoSsoLinkConflictException::ACCOUNT_TAKEN);
         }
+
+        try {
+            $existing->forceFill(['nexo_id_sub' => $sub])->save();
+        } catch (UniqueConstraintViolationException) {
+            // Another request joined that Nexo ID to some account in between.
+            throw new NexoSsoLinkConflictException(NexoSsoLinkConflictException::SUB_TAKEN);
+        }
+
+        $this->linked($existing, $claims, self::BY_EMAIL);
 
         return $existing;
     }
@@ -96,7 +110,8 @@ class NexoSsoUserResolver
      * Joins $user — the person signed in here, who asked for it — to the Nexo
      * ID of these claims, whatever the two emails are. Refused when that Nexo
      * ID already belongs to another account, or when $user is already joined to
-     * a different Nexo ID: one account, one identity, both ways. (AC-JOIN)
+     * a different Nexo ID: one account, one identity, both ways. The caller
+     * asks the person first when needsConfirmation() says so. (AC-JOIN)
      *
      * @param  array<string, mixed>  $claims
      *
@@ -106,18 +121,8 @@ class NexoSsoUserResolver
     {
         $sub = $this->sub($claims);
 
-        $owner = User::query()->where('nexo_id_sub', $sub)->first();
-        if ($owner !== null && ! $owner->is($user)) {
-            throw new NexoSsoLinkConflictException(NexoSsoLinkConflictException::SUB_TAKEN);
-        }
-
-        $current = (string) $user->getAttribute('nexo_id_sub');
-        if ($current === $sub) {
+        if (! $this->assertLinkable($user, $claims)) {
             return; // already this one: nothing changes
-        }
-
-        if ($current !== '') {
-            throw new NexoSsoLinkConflictException(NexoSsoLinkConflictException::ACCOUNT_TAKEN);
         }
 
         try {
@@ -128,6 +133,53 @@ class NexoSsoUserResolver
         }
 
         $this->linked($user, $claims, self::EXPLICIT);
+    }
+
+    /**
+     * The checks of link() without joining anything: throws when that Nexo ID
+     * already belongs to another account, or $user to a different Nexo ID.
+     * False when $user is already joined to exactly this one (nothing to do).
+     *
+     * @param  array<string, mixed>  $claims
+     *
+     * @throws NexoSsoLinkConflictException
+     */
+    public function assertLinkable(User $user, array $claims): bool
+    {
+        $sub = $this->sub($claims);
+
+        $owner = User::query()->where('nexo_id_sub', $sub)->first();
+        if ($owner !== null && ! $owner->is($user)) {
+            throw new NexoSsoLinkConflictException(NexoSsoLinkConflictException::SUB_TAKEN);
+        }
+
+        $current = (string) $user->getAttribute('nexo_id_sub');
+        if ($current === $sub) {
+            return false;
+        }
+
+        if ($current !== '') {
+            throw new NexoSsoLinkConflictException(NexoSsoLinkConflictException::ACCOUNT_TAKEN);
+        }
+
+        return true;
+    }
+
+    /**
+     * Must the person confirm, seeing both emails, before $user is joined to
+     * the Nexo ID of these claims? Yes unless Nexo ID vouches for this very
+     * account's email: otherwise the Nexo ID that answered may well be
+     * somebody else's — a session left open on a shared computer answers a
+     * «Link my account» with 0 clicks. (AC-JOIN-CONFIRM)
+     *
+     * @param  array<string, mixed>  $claims
+     */
+    public function needsConfirmation(User $user, array $claims): bool
+    {
+        $nexoEmail = mb_strtolower(trim((string) ($claims['email'] ?? '')));
+        $localEmail = mb_strtolower(trim((string) $user->getAttribute('email')));
+
+        return ($claims['email_verified'] ?? false) !== true || $nexoEmail === '' || $nexoEmail !== $localEmail;
     }
 
     /**

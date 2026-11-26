@@ -8,6 +8,7 @@
 
 use App\Services\NexoSso\NexoSsoException;
 use App\Services\NexoSso\NexoSsoService;
+use Firebase\JWT\JWT;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request as HttpRequest;
@@ -184,6 +185,37 @@ test('AC-JWKS-6: a re-fetch that fails keeps the cached JWKS (tokens of the curr
 
     $down = true;
     expect(fn () => $sso->validateIdToken(nexoSsoRotatedIdToken(), nexoSsoNonce()))->toThrow(NexoSsoException::class);
+
+    expect($sso->validateIdToken(nexoSsoIdToken(), nexoSsoNonce())['sub'])->toBe('user-uuid-0001');
+});
+
+test('AC-JWKS-7: only the RS256 signing keys of the set verify — by kid too (a key the JWKS marks for another algorithm or for encryption never does)', function (string $case): void {
+    $pair = nexoSsoExtraKeypair('other-use');
+    $jwk = $pair['jwk'];
+    [$jwk, $alg] = match ($case) {
+        'RS512 key' => [['alg' => 'RS512'] + $jwk, 'RS512'],
+        'encryption key' => [['use' => 'enc'] + $jwk, 'RS256'],
+    };
+    $keys = [nexoSsoKeypair()['jwk'], $jwk];
+    $down = false;
+    nexoSsoRotatingProvider($keys, $down);
+
+    $token = JWT::encode(nexoSsoClaims(), $pair['private'], $alg, 'other-use');
+
+    expect(fn () => app(NexoSsoService::class)->validateIdToken($token, nexoSsoNonce()))->toThrow(NexoSsoException::class);
+    // A normal token keeps verifying against the RS256 key next to it.
+    expect(app(NexoSsoService::class)->validateIdToken(nexoSsoIdToken(), nexoSsoNonce())['sub'])->toBe('user-uuid-0001');
+})->with(['RS512 key', 'encryption key']);
+
+test('AC-JWKS-7: a cached JWKS with no usable key reads as an unknown key: one re-fetch, then it verifies', function (): void {
+    $keys = [];
+    $down = false;
+    nexoSsoRotatingProvider($keys, $down);
+    $sso = app(NexoSsoService::class);
+
+    expect(fn () => $sso->validateIdToken(nexoSsoIdToken(), nexoSsoNonce()))->toThrow(NexoSsoException::class);
+    $this->travel(61)->seconds();
+    $keys = [nexoSsoKeypair()['jwk']];
 
     expect($sso->validateIdToken(nexoSsoIdToken(), nexoSsoNonce())['sub'])->toBe('user-uuid-0001');
 });

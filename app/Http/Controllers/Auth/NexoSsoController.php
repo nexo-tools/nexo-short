@@ -11,6 +11,7 @@ use App\Services\NexoSso\NexoSsoFlows;
 use App\Services\NexoSso\NexoSsoLinkConflictException;
 use App\Services\NexoSso\NexoSsoLinkRefusedException;
 use App\Services\NexoSso\NexoSsoNewAccount;
+use App\Services\NexoSso\NexoSsoPendingLink;
 use App\Services\NexoSso\NexoSsoRequest;
 use App\Services\NexoSso\NexoSsoRevocations;
 use App\Services\NexoSso\NexoSsoService;
@@ -160,7 +161,8 @@ class NexoSsoController extends Controller
      * The choice on «First time in <App>?» (POST + CSRF). `create`: the account
      * is created from the waiting claims and the person is in. `existing`: the
      * claims are armed and the person goes to the password login — signing in
-     * there within the window joins that account (NexoSsoLinkOnPasswordLogin).
+     * there within the window leads to «Link this account?», where the join is
+     * confirmed (NexoSsoLinkOnPasswordLogin).
      */
     public function storeNewAccount(Request $request, NexoSsoUserResolver $resolver): RedirectResponse
     {
@@ -188,6 +190,8 @@ class NexoSsoController extends Controller
             $user = $resolver->find($pending['claims']) ?? $resolver->create($pending['claims']);
         } catch (NexoSsoLinkRefusedException) {
             return $this->failed(__('An account with this email already exists. Verify your email on Nexo ID first.'));
+        } catch (NexoSsoLinkConflictException $e) {
+            return $this->failed($e->userMessage());
         } catch (Throwable $e) {
             report($e);
 
@@ -254,8 +258,9 @@ class NexoSsoController extends Controller
             return $this->completeLink($request, $sso, $resolver, $flow);
         }
 
-        // A new sign-in supersedes a «First time in <App>?» left waiting.
+        // A new sign-in supersedes a «First time in <App>?» or a join left waiting.
         NexoSsoNewAccount::forget($request);
+        NexoSsoPendingLink::forget($request);
 
         return $this->completeSignIn($request, $sso, $resolver, $flow, $flow['mode'] === NexoSsoFlows::SILENT);
     }
@@ -398,6 +403,9 @@ class NexoSsoController extends Controller
             return $silent
                 ? $this->silentFallback($flow['return']) // they'll see it if they sign in interactively
                 : $this->failed(__('An account with this email already exists. Verify your email on Nexo ID first.')); // AC-LINK-2
+        } catch (NexoSsoLinkConflictException $e) {
+            // The email matches an account joined to another Nexo ID. (AC-LINK-4)
+            return $silent ? $this->silentFallback($flow['return']) : $this->failed($e->userMessage());
         } catch (Throwable $e) {
             // Invalid token or provider down mid-flow: safe error, no session. (AC-FLOW-3, AC-DEGRADE-2)
             report($e);
@@ -445,7 +453,10 @@ class NexoSsoController extends Controller
      * signed in now, or nobody, is refused); the Nexo ID must not belong to
      * another account, nor this account to another Nexo ID. Then the account
      * is joined — whatever the emails — and the session becomes a Nexo ID one.
-     * Every refusal leaves the local session as it was. (AC-JOIN)
+     * Unless Nexo ID vouched for this account's own email, the person first
+     * confirms on /auth/nexo/link/confirm, seeing both emails: the Nexo ID
+     * that answered with 0 clicks may be a session somebody else left open in
+     * this browser. Every refusal leaves the local session as it was. (AC-JOIN)
      *
      * @param  array{mode: string, verifier: string, nonce: string, return: ?string, user: ?string}  $flow
      */
@@ -470,6 +481,14 @@ class NexoSsoController extends Controller
             $tokens = $sso->exchangeCode((string) $request->query('code'), $flow['verifier']);
             $idToken = (string) ($tokens['id_token'] ?? '');
             $claims = $sso->validateIdToken($idToken, $flow['nonce']);
+
+            if ($resolver->needsConfirmation($user, $claims)) {
+                $resolver->assertLinkable($user, $claims); // nothing to confirm if it can't happen
+                NexoSsoPendingLink::hold($request, $user, $claims, $idToken, $flow['return']);
+
+                return redirect()->route('nexo-sso.link.confirm');
+            }
+
             $resolver->link($user, $claims);
         } catch (NexoSsoLinkConflictException $e) {
             return $this->linkFailed($request, $return, $e->userMessage());
@@ -479,6 +498,79 @@ class NexoSsoController extends Controller
             return $this->linkFailed($request, $return, __('Your account was not linked. Please try again.'));
         }
 
+        return $this->joined($request, $claims, $idToken, $return);
+    }
+
+    /**
+     * «Link this account?» (GET, signed in): the join waiting for this user,
+     * with both emails side by side — this account's and the Nexo ID's.
+     * Nothing waiting (or the window passed) → back to the panel. (AC-JOIN-CONFIRM)
+     */
+    public function linkConfirm(Request $request): Response|RedirectResponse
+    {
+        abort_unless(config('nexo-sso.enabled') && ! NexoAuthMode::isSso(), 404);
+
+        $user = $request->user();
+        $pending = NexoSsoPendingLink::for($request, $user);
+        if ($pending === null || ! $user instanceof User) {
+            return redirect()->to($this->home());
+        }
+
+        return response()
+            ->view('nexo-sso.link-confirm', [
+                'app' => (string) config('app.name'),
+                'localEmail' => (string) $user->getAttribute('email'),
+                'nexoEmail' => (string) ($pending['claims']['email'] ?? ''),
+            ])
+            ->header('Cache-Control', 'no-store, private')
+            ->header('X-Robots-Tag', 'noindex');
+    }
+
+    /**
+     * The answer (POST + CSRF). `link`: joined now — if it still can be (the
+     * Nexo ID may have been joined to another account meanwhile). Anything
+     * else: nothing joined, the password session goes on. Single use either
+     * way, and only for the user it was held for. (AC-JOIN-CONFIRM)
+     */
+    public function storeLinkConfirm(Request $request, NexoSsoUserResolver $resolver): RedirectResponse
+    {
+        abort_unless(config('nexo-sso.enabled') && ! NexoAuthMode::isSso(), 404);
+
+        $user = $request->user();
+        $pending = NexoSsoPendingLink::for($request, $user);
+        NexoSsoPendingLink::forget($request);
+
+        if ($pending === null || ! $user instanceof User) {
+            return $this->linkFailed($request, $this->home(), __('Your Nexo ID sign-in expired. Please try again.'));
+        }
+
+        $return = url($pending['return'] ?? NexoSsoRequest::home());
+
+        if ($request->input('choice') !== 'link') {
+            return redirect()->to($return); // «Not now»: nothing joined, nothing to say
+        }
+
+        try {
+            $resolver->link($user, $pending['claims']);
+        } catch (NexoSsoLinkConflictException $e) {
+            return $this->linkFailed($request, $return, $e->userMessage());
+        } catch (Throwable $e) {
+            report($e);
+
+            return $this->linkFailed($request, $return, __('Your account was not linked. Please try again.'));
+        }
+
+        return $this->joined($request, $pending['claims'], $pending['id_token'], $return);
+    }
+
+    /**
+     * The account was just joined: the session becomes a Nexo ID one (a fresh
+     * id, sub/sid/id_token) and the next page says so once.
+     *
+     * @param  array<string, mixed>  $claims  the verified id_token claims
+     */
+    private function joined(Request $request, array $claims, string $idToken, string $return): RedirectResponse
+    {
         $request->session()->regenerate();
         NexoSsoSession::establish($request, $claims, $idToken);
         NexoSsoSession::noticeLinked($request);

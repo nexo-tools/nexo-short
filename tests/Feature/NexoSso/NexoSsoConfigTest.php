@@ -29,6 +29,8 @@ test('AC-CFG-1: with SSO disabled the endpoints return 404 and no network is tou
     $this->get('/auth/nexo/new-account')->assertNotFound();
     $this->post('/auth/nexo/new-account', ['choice' => 'create'])->assertNotFound();
     $this->actingAs(User::factory()->create())->post('/auth/nexo/link')->assertNotFound();
+    $this->get('/auth/nexo/link/confirm')->assertNotFound();
+    $this->post('/auth/nexo/link/confirm', ['choice' => 'link'])->assertNotFound();
     Http::assertNothingSent();
 });
 

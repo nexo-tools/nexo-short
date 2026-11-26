@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\User;
+use App\Services\NexoSso\NexoSsoFlows;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 
 require_once __DIR__.'/NexoSsoTestSupport.php';
@@ -66,4 +67,36 @@ test('AC-LINK-3: returning users match by sub even if their email changed on Nex
 
     $this->assertAuthenticatedAs($linked->fresh());
     expect(User::query()->count())->toBe(1); // no duplicate account
+});
+
+test('AC-LINK-4: an account already joined to ANOTHER Nexo ID is never re-joined through its email', function (): void {
+    // Its owner linked a Nexo ID with another email; the address the account
+    // still carries here may not even be theirs any more.
+    $local = User::factory()->create(['email' => 'user@example.com']);
+    $local->forceFill(['nexo_id_sub' => 'owner-sub'])->save();
+
+    nexoSsoFakeProvider(); // sub user-uuid-0001, verified user@example.com
+
+    nexoSsoCallback($this)->assertRedirect(route('login'))->assertSessionHasErrors([
+        'nexo_sso' => __('This account is already linked to another Nexo ID account.'),
+    ]);
+
+    $this->assertGuest();
+    expect($local->fresh()->nexo_id_sub)->toBe('owner-sub')
+        ->and(User::query()->count())->toBe(1);
+});
+
+test('AC-LINK-4: a silent attempt that meets such an account stays invisible: back to the page, a guest', function (): void {
+    $local = User::factory()->create(['email' => 'user@example.com']);
+    $local->forceFill(['nexo_id_sub' => 'owner-sub'])->save();
+    config(['nexo-sso.silent' => true]);
+
+    nexoSsoFakeProvider();
+
+    nexoSsoCallback($this, mode: NexoSsoFlows::SILENT, return: '/nexo-sso-tests/landing')
+        ->assertRedirect(url('/nexo-sso-tests/landing'))
+        ->assertSessionDoesntHaveErrors();
+
+    $this->assertGuest();
+    expect($local->fresh()->nexo_id_sub)->toBe('owner-sub');
 });

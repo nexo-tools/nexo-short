@@ -3,7 +3,8 @@
      by Nexo ID, not by email — and waits in the session for 15 minutes:
        «Create my account»                              → a new account, signed in
        «I already have an account with another email»   → the password login; signing
-                                                          in there joins that account
+                                                          in there offers to join that
+                                                          account («Link this account?»)
      ADAPTATION POINT: the layout component (<x-panel-layout> is Nexo Short's)
      — wrap it in this tool's chrome, like signed-out. Everything inside the
      layout is shared. --}}
@@ -24,7 +25,7 @@
             </form>
 
             <p class="mt-4 text-sm text-muted">
-                {{ __('If you already have one, sign in with its email and password within 15 minutes and it will be linked to this Nexo ID.') }}
+                {{ __('If you already have one, sign in with its email and password within 15 minutes: then you can link it to this Nexo ID.') }}
             </p>
         </x-nexo-auth-card>
     </div>

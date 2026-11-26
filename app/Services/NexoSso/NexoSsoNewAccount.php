@@ -12,8 +12,8 @@ use Illuminate\Http\Request;
  * account, the callback keeps the verified claims here and shows
  * /auth/nexo/new-account: «Create my account», or «I already have an account
  * with another email» — which arms the claims, so that signing in with that
- * account's password within WINDOW seconds joins it to this Nexo ID (the
- * NexoSsoLinkOnPasswordLogin listener). (AC-NEWACCOUNT)
+ * account's password within WINDOW seconds offers to join it to this Nexo ID
+ * (the NexoSsoLinkOnPasswordLogin listener → «Link this account?»). (AC-NEWACCOUNT)
  *
  * The claims live in the session, server side, never in a URL; they are single
  * use, and the window counts from the Nexo ID sign-in (arming doesn't extend it).
@@ -80,7 +80,7 @@ final class NexoSsoNewAccount
 
     /**
      * «I already have an account with another email»: the next password
-     * sign-in of this browser (inside the window) joins that account.
+     * sign-in of this browser (inside the window) offers to join that account.
      */
     public static function arm(Request $request): void
     {

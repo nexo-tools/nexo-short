@@ -358,21 +358,20 @@ final class NexoSsoService
     }
 
     /**
-     * One decode attempt against a JWKS. With a kid, the keyset lookup. Without
-     * one (Nexo ID signs kid-less, the id_token and the logout_token alike),
-     * the RS256 signing keys of the set in order: a single key is unambiguous,
+     * One decode attempt against a JWKS — only against its RS256 signing keys,
+     * whatever else the set publishes: an HS/ES/PS key (or one marked for
+     * encryption) never verifies a Nexo ID token. With a kid, the keyset
+     * lookup. Without one (Nexo ID signs kid-less, the id_token and the
+     * logout_token alike), those keys in order: a single key is unambiguous,
      * and while a rotation publishes the old and the new key side by side the
-     * token verifies against the one that signed it.
+     * token verifies against the one that signed it. No usable key at all
+     * reads as an unknown key, so the JWKS gets re-fetched.
      *
      * @param  array<string, mixed>  $jwks
      */
     private function decode(string $jwt, array $jwks): stdClass
     {
         $header = json_decode(JWT::urlsafeB64Decode(explode('.', $jwt)[0]), true);
-
-        if (is_array($header) && ! empty($header['kid'])) {
-            return JWT::decode($jwt, JWK::parseKeySet($jwks, 'RS256'));
-        }
 
         $keys = array_values(array_filter(
             is_array($jwks['keys'] ?? null) ? $jwks['keys'] : [],
@@ -381,6 +380,14 @@ final class NexoSsoService
                 && ($jwk['alg'] ?? 'RS256') === 'RS256'
                 && ($jwk['use'] ?? 'sig') === 'sig',
         ));
+
+        if (is_array($header) && ! empty($header['kid'])) {
+            if ($keys === []) {
+                throw new UnexpectedValueException('"kid" invalid, the JWKS has no RS256 signing key');
+            }
+
+            return JWT::decode($jwt, JWK::parseKeySet(['keys' => $keys], 'RS256'));
+        }
 
         $miss = new UnexpectedValueException('"kid" empty and no RS256 key in the JWKS verifies the token');
         foreach (array_slice($keys, 0, self::KIDLESS_MAX_KEYS) as $jwk) {

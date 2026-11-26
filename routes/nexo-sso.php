@@ -49,6 +49,12 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     // «Link my account» (transition and local; 404 in sso): joins the signed-in
     // local account to a Nexo ID, whatever the emails. POST + CSRF. (AC-JOIN)
     Route::post('/auth/nexo/link', [NexoSsoController::class, 'link'])->name('nexo-sso.link');
+
+    // «Link this account?» — a join whose Nexo ID email is not this account's
+    // own waits here (15 min, bound to the signed-in user) until its owner,
+    // seeing both emails, confirms. POST + CSRF. (AC-JOIN-CONFIRM)
+    Route::get('/auth/nexo/link/confirm', [NexoSsoController::class, 'linkConfirm'])->name('nexo-sso.link.confirm');
+    Route::post('/auth/nexo/link/confirm', [NexoSsoController::class, 'storeLinkConfirm'])->name('nexo-sso.link.confirm.store');
 });
 
 // Back-channel logout: Nexo ID calls it server to server. Stateless by

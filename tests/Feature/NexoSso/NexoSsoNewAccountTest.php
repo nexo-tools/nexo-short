@@ -5,12 +5,14 @@
 // account on the spot. The verified claims wait in the session (15 min, never
 // in a URL) on /auth/nexo/new-account: «Create my account», or «I already have
 // an account with another email», after which signing in with that account's
-// password joins it to the waiting Nexo ID (NexoSsoLinkOnPasswordLogin). In
+// password offers to join it to the waiting Nexo ID — «Link this account?»,
+// where the person who typed the password confirms (NexoSsoLinkOnPasswordLogin). In
 // sso mode, and in local mode, sign-up stays direct. (AC-NEWACCOUNT)
 
 use App\Models\User;
 use App\Services\NexoSso\NexoSsoFlows;
 use App\Services\NexoSso\NexoSsoNewAccount;
+use App\Services\NexoSso\NexoSsoPendingLink;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Foundation\Testing\TestCase;
 use Illuminate\Http\Request;
@@ -69,6 +71,13 @@ function nexoSsoFirstTime(TestCase $test, ?string $return = '/nexo-sso-tests/dee
     return nexoSsoCallback($test, mode: NexoSsoFlows::INTERACTIVE, return: $return);
 }
 
+/** The password sign-in offered no join: nothing waits on «Link this account?». */
+function nexoSsoNoJoinOffered(): void
+{
+    expect(session(NexoSsoPendingLink::SESSION_KEY))->toBeNull()
+        ->and(session('url.intended'))->not->toBe(route('nexo-sso.link.confirm'));
+}
+
 function nexoSsoLocalAccount(string $email = 'local@example.com'): User
 {
     return User::factory()->create(['email' => $email, 'password' => Hash::make('secret-password')]);
@@ -122,7 +131,7 @@ test('AC-NEWACCOUNT-2: «Create my account» creates it from the claims, signs i
     $this->assertAuthenticatedAs($user);
 });
 
-test('AC-NEWACCOUNT-3: «I already have an account with another email» → password → that account is joined to the Nexo ID', function (): void {
+test('AC-NEWACCOUNT-3: «I already have an account with another email» → password → «Link this account?», nothing joined yet', function (): void {
     $local = nexoSsoLocalAccount();
     nexoSsoFirstTime($this);
 
@@ -131,14 +140,49 @@ test('AC-NEWACCOUNT-3: «I already have an account with another email» → pass
 
     $this->post('/nexo-sso-tests/password-login', ['email' => 'local@example.com', 'password' => 'secret-password'])->assertOk();
 
+    // Whoever typed the password decides — on a shared computer the «First
+    // time» choice may have been somebody else's. (AC-JOIN-CONFIRM)
+    expect($local->fresh()->nexo_id_sub)->toBeNull()
+        ->and(session('nexo_sso.sub'))->toBeNull()
+        ->and(session('url.intended'))->toBe(route('nexo-sso.link.confirm'))
+        ->and(session(NexoSsoPendingLink::SESSION_KEY.'.user'))->toBe((string) $local->getKey())
+        ->and(session(NexoSsoPendingLink::SESSION_KEY.'.claims.sub'))->toBe('new-sub')
+        ->and(session(NexoSsoNewAccount::SESSION_KEY))->toBeNull();
+    $this->assertAuthenticatedAs($local);
+    $this->get(route('nexo-sso.link.confirm'))->assertOk()
+        ->assertSee('local@example.com')
+        ->assertSee('nexo-person@example.com');
+});
+
+test('AC-NEWACCOUNT-3: confirmed there, that account is joined to the Nexo ID and goes where it was going', function (): void {
+    $local = nexoSsoLocalAccount();
+    nexoSsoFirstTime($this);
+    $this->post(route('nexo-sso.new-account.store'), ['choice' => 'existing']);
+    $this->post('/nexo-sso-tests/password-login', ['email' => 'local@example.com', 'password' => 'secret-password']);
+
+    $this->post(route('nexo-sso.link.confirm.store'), ['choice' => 'link'])->assertRedirect(url('/nexo-sso-tests/deep'));
+
     expect($local->fresh()->nexo_id_sub)->toBe('new-sub')
         ->and($local->fresh()->email)->toBe('local@example.com')
         ->and(User::query()->count())->toBe(1)
         ->and(session('nexo_sso.sub'))->toBe('new-sub')
         ->and(session('nexo_sso.sid'))->toBe('new-sid')
         ->and(session('nexo_sso.notice.kind'))->toBe('linked')
-        ->and(session(NexoSsoNewAccount::SESSION_KEY))->toBeNull();
+        ->and(session(NexoSsoPendingLink::SESSION_KEY))->toBeNull();
     $this->assertAuthenticatedAs($local->fresh());
+});
+
+test('AC-NEWACCOUNT-3: «Not now» there leaves the account as it was', function (): void {
+    $local = nexoSsoLocalAccount();
+    nexoSsoFirstTime($this);
+    $this->post(route('nexo-sso.new-account.store'), ['choice' => 'existing']);
+    $this->post('/nexo-sso-tests/password-login', ['email' => 'local@example.com', 'password' => 'secret-password']);
+
+    $this->post(route('nexo-sso.link.confirm.store'), ['choice' => 'cancel'])->assertRedirect(url('/nexo-sso-tests/deep'));
+
+    expect($local->fresh()->nexo_id_sub)->toBeNull()
+        ->and(session('nexo_sso.sub'))->toBeNull();
+    $this->assertAuthenticatedAs($local);
 });
 
 test('AC-NEWACCOUNT-3: while it waits, the login card says what signing in will do', function (): void {
@@ -163,7 +207,24 @@ test('AC-NEWACCOUNT-4: after 15 minutes the window is closed: the password sign-
 
     expect($local->fresh()->nexo_id_sub)->toBeNull()
         ->and(session('nexo_sso.sub'))->toBeNull();
+    nexoSsoNoJoinOffered();
     $this->assertAuthenticatedAs($local);
+});
+
+test('AC-NEWACCOUNT-4: the window counts from the Nexo ID sign-in, the question included', function (): void {
+    $local = nexoSsoLocalAccount();
+    nexoSsoFirstTime($this);
+    $this->post(route('nexo-sso.new-account.store'), ['choice' => 'existing']);
+
+    $this->travel(14)->minutes();
+    $this->post('/nexo-sso-tests/password-login', ['email' => 'local@example.com', 'password' => 'secret-password']);
+    expect(session('url.intended'))->toBe(route('nexo-sso.link.confirm'));
+
+    $this->travel(2)->minutes();
+    $this->post(route('nexo-sso.link.confirm.store'), ['choice' => 'link']);
+
+    expect($local->fresh()->nexo_id_sub)->toBeNull()
+        ->and(session('nexo_sso.sub'))->toBeNull();
 });
 
 test('AC-NEWACCOUNT-4: after 15 minutes the screen is gone too (back to the login, nothing to create)', function (): void {
@@ -178,16 +239,19 @@ test('AC-NEWACCOUNT-4: after 15 minutes the screen is gone too (back to the logi
     expect(User::query()->count())->toBe(0);
 });
 
-test('AC-NEWACCOUNT-5: a wrong password joins nothing — and the right one, still inside the window, does', function (): void {
+test('AC-NEWACCOUNT-5: a wrong password offers nothing — and the right one, still inside the window, does', function (): void {
     $local = nexoSsoLocalAccount();
     nexoSsoFirstTime($this);
     $this->post(route('nexo-sso.new-account.store'), ['choice' => 'existing']);
 
     $this->post('/nexo-sso-tests/password-login', ['email' => 'local@example.com', 'password' => 'wrong'])->assertStatus(422);
     expect($local->fresh()->nexo_id_sub)->toBeNull();
+    nexoSsoNoJoinOffered();
     $this->assertGuest();
 
     $this->post('/nexo-sso-tests/password-login', ['email' => 'local@example.com', 'password' => 'secret-password'])->assertOk();
+    expect(session('url.intended'))->toBe(route('nexo-sso.link.confirm'));
+    $this->post(route('nexo-sso.link.confirm.store'), ['choice' => 'link']);
     expect($local->fresh()->nexo_id_sub)->toBe('new-sub');
 });
 
@@ -202,6 +266,7 @@ test('AC-NEWACCOUNT-6: if that Nexo ID got joined to another account meanwhile, 
     expect($local->fresh()->nexo_id_sub)->toBeNull()
         ->and(session('nexo_sso.sub'))->toBeNull()
         ->and(session('nexo_sso.notice.kind'))->toBe('error');
+    nexoSsoNoJoinOffered();
     $this->assertAuthenticatedAs($local);
 });
 
@@ -214,7 +279,9 @@ test('AC-NEWACCOUNT-6: an account already joined to another Nexo ID keeps it', f
     $this->post('/nexo-sso-tests/password-login', ['email' => 'local@example.com', 'password' => 'secret-password']);
 
     expect($local->fresh()->nexo_id_sub)->toBe('old-sub')
-        ->and(session('nexo_sso.sub'))->toBeNull();
+        ->and(session('nexo_sso.sub'))->toBeNull()
+        ->and(session('nexo_sso.notice.message'))->toBe(__('This account is already linked to another Nexo ID account.'));
+    nexoSsoNoJoinOffered();
 });
 
 test('AC-NEWACCOUNT-7: only after choosing «I already have an account»: a password sign-in from the bare screen joins nothing', function (): void {
@@ -224,6 +291,7 @@ test('AC-NEWACCOUNT-7: only after choosing «I already have an account»: a pass
     $this->post('/nexo-sso-tests/password-login', ['email' => 'local@example.com', 'password' => 'secret-password'])->assertOk();
 
     expect($local->fresh()->nexo_id_sub)->toBeNull();
+    nexoSsoNoJoinOffered();
 });
 
 test('AC-NEWACCOUNT-7: a "remember me" sign-in is not someone typing a password: it joins nothing', function (): void {
@@ -234,6 +302,7 @@ test('AC-NEWACCOUNT-7: a "remember me" sign-in is not someone typing a password:
     $this->post('/nexo-sso-tests/remember-login/'.$local->getKey())->assertOk();
 
     expect($local->fresh()->nexo_id_sub)->toBeNull();
+    nexoSsoNoJoinOffered();
 });
 
 test('AC-NEWACCOUNT-8: a new Nexo ID sign-in forgets the one left waiting (no stale join later)', function (): void {
@@ -247,6 +316,7 @@ test('AC-NEWACCOUNT-8: a new Nexo ID sign-in forgets the one left waiting (no st
 
     $this->post('/nexo-sso-tests/password-login', ['email' => 'local@example.com', 'password' => 'secret-password'])->assertOk();
     expect($local->fresh()->nexo_id_sub)->toBeNull();
+    nexoSsoNoJoinOffered();
 });
 
 test('AC-NEWACCOUNT-9: in sso mode and in local mode sign-up stays direct, as before', function (string $mode): void {
